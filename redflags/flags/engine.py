@@ -86,6 +86,7 @@ def _process(notice: dict | None, awards: list[dict], settings: dict) -> dict:
         "has_notice": bool(notice),
         "notice_type": notice.get("notice_type") or ("award only" if awards else ""),
         "status": notice.get("status") or "",
+        "status_note": notice.get("status_note") or "",
         "title": clean(notice.get("title") or first.get("title") or notice.get("description") or "")[:300] or "(no title published)",
         "procuring_entity": clean(notice.get("procuring_entity") or first.get("procuring_entity")) or "(not published)",
         "method_text": clean(method_text),
@@ -112,6 +113,12 @@ def _process(notice: dict | None, awards: list[dict], settings: dict) -> dict:
 
 def result(flag_id: str, status: str, summary: str, evidence: list[str] | None = None) -> dict:
     return {"id": flag_id, "status": status, "summary": summary, "evidence": evidence or []}
+
+
+def quote_line(fact: dict) -> str:
+    """The sentence a document fact came from, saying whether the AI reading found it."""
+    who = " (found by the AI reading" + (", from a scanned page" if fact.get("from") == "scan" else "") + ")" if fact.get("by") == "ai" else ""
+    return f"From the document{who}: “{fact['evidence']}”"
 
 
 def fmt(date_text: str | None) -> str:
@@ -193,7 +200,7 @@ def r004(p, ctx):
     if not fact or not p["start"]:
         return result("R004", "no_data", "No date could be read from the invitation, or the notice has no bidding start date.")
     late = days_between(p["start"], fact["date"])
-    evidence = [f"Bidding start on the portal: {fmt(p['start'])}", f"Date on the invitation: {fmt(fact['date'])}", f"From the document: “{fact['evidence']}”"]
+    evidence = [f"Bidding start on the portal: {fmt(p['start'])}", f"Date on the invitation: {fmt(fact['date'])}", quote_line(fact)]
     if late is not None and late >= 1:
         return result("R004", "flagged", f"The invitation is dated {late:.0f} days after bidding started.", evidence)
     return result("R004", "clear", "The invitation is dated on or before the start of bidding.", evidence)
@@ -226,6 +233,11 @@ def r005(p, ctx):
     labels = {"tender_notice": "tender notice", "bidding_documents": "bidding document",
               "technical_specifications": "technical specifications", "evaluation_criteria": "evaluation criteria"}
     missing = [labels[k] for k in labels if not sections.get(k)]
+    for key, item in (facts.get("section_quotes") or {}).items():
+        if key in labels:
+            evidence.append(f"{labels[key].capitalize()} (found by the AI reading): “{item['quote']}”")
+    if missing and facts.get("sold_separately"):
+        evidence.append(f"The notice says the bidding document is obtained separately: “{facts['sold_separately']['evidence']}”")
     if missing and not missing_dates and facts.get("documents_needing_ocr"):
         # What was not found may be in the attachments that are scanned images.
         return result("R005", "no_data",
@@ -267,7 +279,7 @@ def r008(p, ctx):
     limit = ctx["t"]["max_document_fee_lkr"]
     share_limit = ctx["t"]["max_document_fee_share_of_value"]
     value = process_value_lkr(p)
-    evidence = [f"Fee: {money(fee['amount'], fee['currency'])}", f"From the document: “{fee['evidence']}”", f"Limit used: LKR {limit:,.0f}"]
+    evidence = [f"Fee: {money(fee['amount'], fee['currency'])}", quote_line(fee), f"Limit used: LKR {limit:,.0f}"]
     reasons = []
     if fee_lkr is not None and fee_lkr > limit:
         reasons.append(f"above the LKR {limit:,.0f} limit used here")
@@ -300,7 +312,7 @@ def r021(p, ctx):
     criteria = facts.get("award_criteria")
     if not criteria:
         return result("R021", "no_data", "The award criteria could not be picked out of the documents.")
-    evidence = [f"From the document: “{criteria['evidence']}”"]
+    evidence = [quote_line(criteria)]
     if criteria["type"] == "rated":
         weight = criteria.get("non_price_weight")
         extra = f" Non-price factors carry {weight}%." if weight else ""
@@ -356,7 +368,7 @@ def r062(p, ctx):
         expired = days - validity["days"]
     if expired is not None and expired > 0:
         evidence.append(f"Bids were valid until {fmt(validity['until'])}" if validity.get("until") else f"Bids were valid for {validity['days']} days")
-        evidence.append(f"From the document: “{validity['evidence']}”")
+        evidence.append(quote_line(validity))
     if days > high:
         tail = f" That is {expired:.0f} days after the bid validity stated in the documents ran out." if expired and expired > 0 else ""
         return result("R062", "flagged", f"The award came {days:.0f} days after bids closed." + tail, evidence)

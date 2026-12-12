@@ -21,6 +21,7 @@ def build_records(out_dir: str | Path, settings: dict, log=print) -> tuple[list[
         if not folder.exists():
             continue
         count = 0
+        open_walk = _last_open_walk(out / "raw" / list_id, settings) if spec["kind"] == "notice" else None
         for meta_path in sorted(folder.glob("*.json")):
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             html_path = meta_path.with_suffix(".html")
@@ -32,6 +33,11 @@ def build_records(out_dir: str | Path, settings: dict, log=print) -> tuple[list[
                 record["ref"] = record["ref"] or meta["key"]
                 if meta.get("status"):
                     record["status"] = meta["status"]
+                if open_walk and record["status"] == open_walk["status"] and meta["key"] not in open_walk["keys"] \
+                        and (meta.get("fetched_at") or "") < open_walk["walked_at"]:
+                    # Saved while open, and missing from the latest full walk of the open list.
+                    record["status"] = "Closed"
+                    record["status_note"] = f"No longer on the portal's list of open notices on {open_walk['walked_at'][:10]}."
                 _merge_documents(record, meta, bool(settings["crawl"].get("download_documents", True)))
                 record["scraped_at"] = meta.get("fetched_at")
                 notices[record["ref"]] = record
@@ -49,6 +55,17 @@ def build_records(out_dir: str | Path, settings: dict, log=print) -> tuple[list[
     return notice_list, award_list
 
 
+def _last_open_walk(list_dir: Path, settings: dict) -> dict | None:
+    """The keys seen on the last complete walk of the open (first) status of a notice list."""
+    statuses = settings["portal"].get("statuses") or []
+    if not statuses:
+        return None
+    seen = read_json(list_dir / "seen" / f"{safe_name(statuses[0])}.json")
+    if not seen or not seen.get("walked_at"):
+        return None
+    return {"status": statuses[0], "walked_at": seen["walked_at"], "keys": set(seen.get("keys") or [])}
+
+
 def _merge_documents(record: dict, meta: dict, downloads_on: bool) -> None:
     fetched = {d.get("url"): d for d in meta.get("documents") or [] if d.get("url")}
     merged = []
@@ -62,9 +79,14 @@ def _merge_documents(record: dict, meta: dict, downloads_on: bool) -> None:
     )
 
 
-def read_documents(out_dir: str | Path, notices: list[dict], log=print) -> list[dict]:
-    """Extract text from each notice's downloaded files and pull out the facts."""
+def read_documents(out_dir: str | Path, notices: list[dict], log=print, settings: dict | None = None, use_ai: bool = False) -> list[dict]:
+    """Extract text from each notice's downloaded files and pull out the facts.
+
+    With ``use_ai`` the documents are also read by the model set under ``ai:``
+    in the settings, and its checked findings are merged in (see ai.py).
+    """
     out = Path(out_dir)
+    for_ai = []
     for notice in notices:
         texts = []
         for doc in notice.get("documents") or []:
@@ -82,11 +104,17 @@ def read_documents(out_dir: str | Path, notices: list[dict], log=print) -> list[
             doc["pages"] = cached.get("pages")
             doc["needs_ocr"] = cached.get("needs_ocr")
             doc["read_error"] = cached.get("error")
-            texts.append({"name": doc.get("name") or path.name, "text": cached.get("text", ""), "needs_ocr": cached.get("needs_ocr")})
+            texts.append({"name": doc.get("name") or path.name, "text": cached.get("text", ""), "needs_ocr": cached.get("needs_ocr"),
+                          "path": str(path), "pages": cached.get("pages"), "sha256": doc.get("sha256")})
         if texts:
             notice["doc_facts"] = documents.analyse(texts)
-    write_json(out / "notices.json", notices)
+            for_ai.append((notice, texts))
     log(f"  documents read for {sum(1 for n in notices if n.get('doc_facts'))} notices")
+    if use_ai:
+        from . import ai
+
+        ai.read_all(out, for_ai, settings or {}, log=log)
+    write_json(out / "notices.json", notices)
     return notices
 
 

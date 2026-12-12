@@ -469,7 +469,7 @@ const DATA = /*__DATA__*/null;
       fact('Contract value', award && award.value ? `${award.currency || ''} ${fmtInt(award.value)}`.trim() + (award.currency && award.currency !== 'LKR' && award.value_lkr ? ` (LKR ${fmtInt(award.value_lkr)})` : '') : '–'),
       fact('Bids received', p.bids_received === null || p.bids_received === undefined ? '–' : String(p.bids_received)),
       fact('Award reference', p.awards.map(a => a.ref).filter(Boolean).join(', ')),
-      fact('Notice status', p.status)));
+      fact('Notice status', p.status + (p.status_note ? ' (' + p.status_note + ')' : ''))));
     if (p.url) body.push(el('p', {}, el('a', {href: p.url, target: '_blank', rel: 'noopener', text: 'Open the source page on promise.lk'})));
 
     const raised = [...flagged(p), ...reviews(p)];

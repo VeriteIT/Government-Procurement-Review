@@ -166,3 +166,50 @@ def test_probe_waits_for_a_slow_list_and_tries_the_closed_filter(tmp_path):
     assert "rows the scraper can see: 1" in manual                   # one Active manual notice
     assert "filter applied" in manual and "rows the scraper can see: 3" in manual   # first page of Closed
     assert (tmp_path / "probe" / "manual_closed_detail.html").exists()
+
+
+def test_daily_walk_refetches_changed_notices_and_stops_at_known_awards(tmp_path):
+    """The nightly job walks the open list again: a notice whose row changed is fetched
+    again, one that left the open list is shown as closed, and the awards list stops
+    once it reaches awards saved before."""
+    from selenium.common.exceptions import WebDriverException
+
+    from redflags.scraper.crawl import Crawler
+
+    server, base = mock_portal.start()
+    settings = mock_portal.settings_for(base, copy.deepcopy(load_settings()))
+    crawler = Crawler(settings, tmp_path, log=lambda *a: None)
+    try:
+        crawler.start()
+    except WebDriverException as exc:
+        server.shutdown()
+        pytest.skip(f"Chrome could not be started here: {str(exc).splitlines()[0]}")
+    moved, closed = mock_portal.EPROC[5], mock_portal.EPROC[6]          # the two Active e-quotations
+    saved = (moved["closing"], closed["status"])
+    try:
+        crawler.check_access()
+        crawler.crawl_list("eproc", statuses=["Active"])
+        crawler.crawl_list("awards")
+        first = dict(crawler.stats)
+
+        moved["closing"] = "2026-07-30 14:00:00"                       # deadline extended
+        closed["status"] = "Closed"                                    # no longer on the open list
+        crawler.crawl_list("eproc", statuses=["Active"])
+        crawler.crawl_list("awards", stop_after_known=2)
+        second = {k: crawler.stats[k] - first[k] for k in first}
+    finally:
+        moved["closing"], closed["status"] = saved
+        crawler.close()
+        server.shutdown()
+
+    assert first["details"] == 2 + len(mock_portal.AWARDS)
+    assert second["details"] == 1 and second["changed"] == 1           # only the moved notice was fetched again
+    assert second["list_pages"] == 2                                   # one open page, one awards page before stopping
+    meta = (tmp_path / "raw" / "eproc" / "detail" / f"{moved['ref']}.json").read_text(encoding="utf-8")
+    assert '"history"' in meta
+
+    notices, _ = pipeline.build_records(tmp_path, settings, log=lambda *a: None)
+    by_ref = {n["ref"]: n for n in notices}
+    assert by_ref[moved["ref"]]["status"] == "Active" and by_ref[moved["ref"]]["closing"] == "2026-07-30 14:00"
+    assert by_ref[closed["ref"]]["status"] == "Closed"
+    assert "No longer on the portal's list of open notices" in by_ref[closed["ref"]]["status_note"]

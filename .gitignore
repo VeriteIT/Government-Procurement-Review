@@ -9,3 +9,5 @@ data/
 
 # Built dashboard (rebuild with: python -m redflags demo)
 dashboard/dist/
+
+logs/

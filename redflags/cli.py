@@ -4,6 +4,8 @@
     python -m redflags scrape      collect notices, awards and bidding documents
     python -m redflags build       turn what was collected into the dashboard
     python -m redflags run         scrape, then build
+    python -m redflags daily       the nightly job: open notices, new awards, build, publish
+    python -m redflags publish     put the dashboard on GitHub Pages
     python -m redflags demo        build the dashboard from the bundled sample data
 """
 
@@ -45,20 +47,26 @@ def cmd_probe(args, settings) -> int:
 
 
 def cmd_scrape(args, settings) -> int:
-    from .scraper.crawl import PortalUnreachable
-
     lists = args.lists or list(settings["portal"]["lists"])
     unknown = [name for name in lists if name not in settings["portal"]["lists"]]
     if unknown:
         print(f"Unknown list(s): {', '.join(unknown)}. Choose from: {', '.join(settings['portal']['lists'])}")
         return 1
-    statuses = args.status or None
+    plan = [(list_id, args.status or None, args.max_pages, args.limit, args.stop_after_known) for list_id in lists]
+    return _scrape(args, settings, plan)
+
+
+def _scrape(args, settings, plan) -> int:
+    """``plan``: [(list, statuses or None, max pages, max new records, stop after this many saved rows)]."""
+    from .scraper.crawl import PortalUnreachable
+
     with _crawler(args, settings) as crawler:
         try:
             crawler.check_access()
-            for list_id in lists:
-                crawler.crawl_list(list_id, statuses=statuses if settings["portal"]["lists"][list_id]["kind"] == "notice" else None,
-                                   max_pages=args.max_pages, max_details=args.limit)
+            for list_id, statuses, max_pages, limit, stop_after_known in plan:
+                kind = settings["portal"]["lists"][list_id]["kind"]
+                crawler.crawl_list(list_id, statuses=statuses if kind == "notice" else None,
+                                   max_pages=max_pages, max_details=limit, stop_after_known=stop_after_known)
         except PortalUnreachable as exc:
             print(exc)
             return 2
@@ -66,13 +74,16 @@ def cmd_scrape(args, settings) -> int:
             print("\nStopped. Run the same command again to carry on where it left off.")
         stats = crawler.stats
     print(
-        f"\nScrape finished: {stats['list_pages']} list pages, {stats['details']} new records, "
+        f"\nScrape finished: {stats['list_pages']} list pages, {stats['details']} records fetched "
+        f"({stats['changed']} of them because they changed on the portal), "
         f"{stats['skipped']} already saved, {stats['documents']} documents, {stats['errors']} errors."
     )
     return 0
 
 
 def cmd_build(args, settings) -> int:
+    from . import ai
+
     out = Path(args.out)
     if not (out / "raw").exists():
         print(f"Nothing has been scraped into {out} yet. Run `python -m redflags scrape` first, or `python -m redflags demo`.")
@@ -80,11 +91,53 @@ def cmd_build(args, settings) -> int:
     print("Reading saved pages")
     notices, awards = pipeline.build_records(out, settings)
     print("Reading bidding documents")
-    notices = pipeline.read_documents(out, notices)
-    data = pipeline.compute_flags(out, notices, awards, settings, source_note="Scraped from promise.lk public pages.")
+    use_ai = not getattr(args, "no_ai", False)
+    notices = pipeline.read_documents(out, notices, settings=settings, use_ai=use_ai)
+    note = "Scraped from promise.lk public pages."
+    cfg = ai.config(settings)
+    if use_ai and ai.ready(cfg)[0]:
+        note += (f" Bidding documents were also read by an AI model ({cfg['model']}). It only finds things: every fact it found"
+                 " is shown with the quote it came from, quotes that could not be found in the document were dropped, and"
+                 " the flag rules make every decision.")
+    data = pipeline.compute_flags(out, notices, awards, settings, source_note=note)
     target = pipeline.build_dashboard(data, args.dashboard)
     _summary(data, target)
     return 0
+
+
+def cmd_publish(args, settings) -> int:
+    from .publish import PublishError, publish
+
+    try:
+        url = publish(args.dashboard, settings)
+    except PublishError as exc:
+        print(f"Could not publish: {exc}")
+        return 3
+    print(f"Published. GitHub Pages serves it at {url or 'the address shown in the repository settings under Pages'}"
+          " (allow a minute or two for the new copy to appear).")
+    return 0
+
+
+def cmd_daily(args, settings) -> int:
+    """The nightly job: notices that are open now, new awards, build, publish."""
+    from datetime import datetime
+
+    daily = settings.get("daily") or {}
+    print(f"Daily run started {datetime.now():%Y-%m-%d %H:%M}")
+    notice_lists = [n for n, spec in settings["portal"]["lists"].items() if spec["kind"] == "notice"]
+    award_lists = [n for n, spec in settings["portal"]["lists"].items() if spec["kind"] == "award"]
+    open_status = (settings["portal"].get("statuses") or ["Active"])[:1]
+    plan = [(n, open_status, 0, 0, 0) for n in notice_lists]
+    plan += [(n, None, int(daily.get("awards_max_pages", 50)), 0, int(daily.get("awards_stop_after_known", 30))) for n in award_lists]
+    code = _scrape(args, settings, plan)
+    if code:
+        return code
+    code = cmd_build(args, settings)
+    if code or args.no_publish:
+        return code
+    code = cmd_publish(args, settings)
+    print(f"Daily run finished {datetime.now():%Y-%m-%d %H:%M}")
+    return code
 
 
 def cmd_demo(args, settings) -> int:
@@ -138,12 +191,27 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--limit", type=int, default=0, help="stop each list after this many new records")
         p.add_argument("--no-documents", action="store_true", help="do not download bidding documents")
         p.add_argument("--refresh", action="store_true", help="fetch records again even if already saved")
+        p.add_argument("--stop-after-known", type=int, default=0, metavar="N",
+                       help="stop a list after N records in a row that were already saved (for lists showing the newest first)")
         if name == "run":
             p.add_argument("--dashboard", default=str(ROOT / "dashboard" / "dist" / "index.html"))
+            p.add_argument("--no-ai", action="store_true", help="do not have the AI model read the documents")
 
+    dashboard = str(ROOT / "dashboard" / "dist" / "index.html")
     p = sub.add_parser("build", help="parse what was scraped, compute flags, write the dashboard")
     common(p, False)
-    p.add_argument("--dashboard", default=str(ROOT / "dashboard" / "dist" / "index.html"))
+    p.add_argument("--dashboard", default=dashboard)
+    p.add_argument("--no-ai", action="store_true", help="do not have the AI model read the documents")
+
+    p = sub.add_parser("daily", help="nightly job: open notices, new awards, build with AI reading, publish")
+    common(p, True)
+    p.add_argument("--dashboard", default=dashboard)
+    p.add_argument("--no-ai", action="store_true", help="do not have the AI model read the documents")
+    p.add_argument("--no-publish", action="store_true", help="build the dashboard but do not put it on GitHub Pages")
+    p.add_argument("--no-documents", action="store_true", help="do not download bidding documents")
+
+    p = sub.add_parser("publish", help="put the dashboard on GitHub Pages")
+    p.add_argument("--dashboard", default=dashboard)
 
     p = sub.add_parser("demo", help="build the dashboard from the bundled sample data")
     p.add_argument("--out", default=str(ROOT / "data" / "demo"))
@@ -151,7 +219,8 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     settings = load_settings(args.settings)
-    handler = {"probe": cmd_probe, "scrape": cmd_scrape, "build": cmd_build, "demo": cmd_demo, "run": cmd_run}[args.command]
+    handler = {"probe": cmd_probe, "scrape": cmd_scrape, "build": cmd_build, "demo": cmd_demo, "run": cmd_run,
+               "daily": cmd_daily, "publish": cmd_publish}[args.command]
     return handler(args, settings)
 
 

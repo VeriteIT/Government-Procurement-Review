@@ -32,7 +32,7 @@ from selenium.common.exceptions import (
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 
-from ..util import clean, safe_name, write_json
+from ..util import clean, read_json, safe_name, write_json
 from . import parse
 from .browser import make_driver
 
@@ -190,7 +190,7 @@ class Crawler:
         self.driver = None
         self.delay = float(self.cfg.get("delay_seconds", 2.5))
         self.timeout = int(self.cfg.get("page_timeout_seconds", 45))
-        self.stats = {"list_pages": 0, "details": 0, "skipped": 0, "documents": 0, "errors": 0}
+        self.stats = {"list_pages": 0, "details": 0, "skipped": 0, "changed": 0, "documents": 0, "errors": 0}
 
     # -- life cycle ---------------------------------------------------------
 
@@ -435,7 +435,18 @@ class Crawler:
 
     # -- one list -----------------------------------------------------------
 
-    def crawl_list(self, list_id: str, statuses: list[str] | None = None, max_pages: int = 0, max_details: int = 0) -> None:
+    def crawl_list(self, list_id: str, statuses: list[str] | None = None, max_pages: int = 0, max_details: int = 0,
+                   stop_after_known: int = 0) -> None:
+        """Walk one list and save every record not saved before.
+
+        A saved record is fetched again if its row on the list has changed (a new
+        version, a moved closing date, a new status). ``stop_after_known`` ends the
+        walk after that many saved, unchanged rows in a row: lists that show the
+        newest first need not be walked to the end once the new part has been read.
+        After a walk that reached the last page, the keys seen are written to
+        ``raw/<list>/seen/<status>.json`` so a later build can tell which open
+        notices have left the open list.
+        """
         spec = self.portal["lists"][list_id]
         kind = spec["kind"]
         if statuses is None:
@@ -463,12 +474,16 @@ class Crawler:
             self.maximise_page_length()
 
             page_no, seen_signatures = 1, set()
+            seen_keys: list[str] = []
+            complete, known_run = False, 0
             while True:
                 sig = self.signature()
                 if not sig:
                     self.log("  no table rows found on this page")
+                    complete = page_no > 1           # an empty first page is more likely a fault than an empty list
                     break
                 if sig in seen_signatures:
+                    complete = True
                     break
                 seen_signatures.add(sig)
                 rows = self.rows()
@@ -483,12 +498,21 @@ class Crawler:
                         break
                     list_row = parsed.get(row["index"], {})
                     key = list_row.get("_key") or parse.find_ref(row["text"]) or hashlib.sha1(row["text"].encode()).hexdigest()[:16]
+                    seen_keys.append(key)
                     meta_path = self.raw / list_id / "detail" / f"{safe_name(key)}.json"
-                    if meta_path.exists() and not self.refresh:
-                        self.stats["skipped"] += 1
-                        continue
                     list_row = {k: v for k, v in list_row.items() if k != "_row_index"}
                     list_row["_status"] = status
+                    if meta_path.exists() and not self.refresh:
+                        changed = self.row_changes(meta_path, list_row) if self.cfg.get("refetch_changed", True) else []
+                        if not changed:
+                            self.stats["skipped"] += 1
+                            known_run += 1
+                            if stop_after_known and known_run >= stop_after_known:
+                                break
+                            continue
+                        self.log(f"    {key}: changed on the portal ({', '.join(changed)}); fetching again")
+                        self.stats["changed"] += 1
+                    known_run = 0
                     try:
                         self.fetch_detail(list_id, kind, key, row, list_row, label, page_no)
                         done_details += 1
@@ -502,12 +526,41 @@ class Crawler:
                 if max_details and done_details >= max_details:
                     self.log(f"  stopped at the limit of {max_details} records")
                     return
+                if stop_after_known and known_run >= stop_after_known:
+                    self.log(f"  stopped after {known_run} records in a row that were already saved")
+                    break
                 if max_pages and page_no >= max_pages:
                     break
                 self.pause()
                 if not self.go_next(page_no):
+                    complete = True
                     break
                 page_no += 1
+            if complete and label != "all":
+                write_json(self.raw / list_id / "seen" / f"{safe_name(label)}.json", {
+                    "walked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "keys": seen_keys})
+
+    # Columns whose change on a list row does not mean the record changed.
+    IGNORED_ROW_FIELDS = {"action", "_links", "_row_index", "_key"}
+
+    def row_changes(self, meta_path: Path, list_row: dict) -> list[str]:
+        """Names of the list columns that differ from when the record was saved."""
+        saved = read_json(meta_path) or {}
+        before = saved.get("list_row") or {}
+        if not before:
+            return []
+        changed = []
+        for name in sorted(set(before) | set(list_row)):
+            if name.lower() in self.IGNORED_ROW_FIELDS:
+                continue
+            old, new = clean(before.get(name)), clean(list_row.get(name))
+            if name == "_status":
+                old = old or clean(saved.get("status"))
+                if old and new and old != new:
+                    changed.append(f"status {old} -> {new}")
+            elif old != new and new:
+                changed.append(name)
+        return changed
 
     def recover_list(self, url: str, status: str, page_no: int) -> None:
         """Return to page ``page_no`` of a list after losing our place."""
@@ -538,6 +591,11 @@ class Crawler:
             "list_row": list_row, "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "url": "", "opened_as": "", "documents": [],
         }
+        before = read_json(base_dir / f"{safe_name(key)}.json")
+        if before:   # fetched again because its list row changed: keep a short trail
+            meta["history"] = (before.get("history") or []) + [{
+                "fetched_at": before.get("fetched_at"), "status": before.get("status"),
+                "list_row": {k: v for k, v in (before.get("list_row") or {}).items() if not k.startswith("_")}}]
         if not row["has_control"]:
             meta["opened_as"] = "list-row-only"
             write_json(base_dir / f"{safe_name(key)}.json", meta)

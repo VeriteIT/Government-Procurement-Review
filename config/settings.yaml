@@ -35,8 +35,44 @@ crawl:
   max_pages_per_list: 0     # 0 = no limit
   max_details_per_list: 0   # 0 = no limit
   download_documents: true
+  # Fetch a saved notice or award again when its row on the list has changed
+  # (new version, new closing date, new status).
+  refetch_changed: true
   max_document_mb: 60
   user_agent: ""            # empty = the browser's own user agent
+
+# ---------------------------------------------------------------------------
+# AI reading of the bidding documents (see redflags/ai.py).
+# The model only finds facts; each must quote the document, quotes not found in
+# the document are dropped, and the flag rules still decide every flag.
+# Any OpenAI-style chat service works:
+#   OpenRouter     base_url https://openrouter.ai/api/v1          model qwen/qwen4-35b-a3b
+#   Qwen Cloud     base_url (the "OpenAI compatible" address in its console)   model qwen4-35b-a3b
+#   Ollama on PC   base_url http://localhost:11434/v1               model qwen4   (no key needed)
+# The key is read from the environment variable named in api_key_env, never
+# from this file.
+# ---------------------------------------------------------------------------
+ai:
+  enabled: true
+  base_url: "https://openrouter.ai/api/v1"
+  model: "qwen/qwen4-35b-a3b"
+  api_key_env: "OPENROUTER_API_KEY"
+  max_chars_per_notice: 300000   # text sent per notice (about 75,000 tokens)
+  max_scan_pages: 12             # pages of a scanned PDF sent as pictures
+  workers: 4                     # notices read at the same time
+  timeout_seconds: 300
+  max_notices_per_run: 0         # 0 = no limit; notices read before are free and not counted
+
+# The nightly job (python -m redflags daily): open notices are walked in full,
+# the awards list (newest first) until this many saved awards in a row.
+daily:
+  awards_stop_after_known: 30
+  awards_max_pages: 50
+
+# Where `publish` puts the dashboard. Empty remote = this repository's origin.
+publish:
+  branch: "gh-pages"
+  remote: ""
 
 # ---------------------------------------------------------------------------
 # Procurement methods. Each portal method string is matched (case-insensitive

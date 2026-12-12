@@ -20,6 +20,8 @@ before relying on it.
 | Collect | `python -m redflags scrape` | Walks the e-procurement list, the manual notices list and the awards list with Selenium, saves every notice and award page, and downloads the bidding documents that are public |
 | Build | `python -m redflags build` | Reads the saved pages and documents, works out the red flags, writes `dashboard/dist/index.html` |
 | Both | `python -m redflags run` | Collect, then build |
+| Every night | `python -m redflags daily` | Walks the notices that are open now, fetches new awards, builds with AI reading, publishes the dashboard |
+| Publish | `python -m redflags publish` | Puts the dashboard on GitHub Pages |
 | Preview | `python -m redflags demo` | Builds the dashboard from the bundled sample data, no portal needed |
 
 Only public pages are used. Nothing logs in, and a document link that answers
@@ -94,6 +96,7 @@ Useful options for `scrape` and `run`:
 | `--max-pages N` | Stop each list after N pages |
 | `--no-documents` | Skip downloading bidding documents |
 | `--refresh` | Fetch records again even if already saved |
+| `--stop-after-known N` | Stop a list after N records in a row that were already saved (the awards list shows the newest first) |
 | `--show` | Show the browser window, to watch what it does |
 | `--delay 4` | Seconds to wait between pages (default 2.5; do not go lower) |
 
@@ -110,6 +113,101 @@ data/flags.json            every procurement with its flags and evidence
 
 Because the raw pages are kept, `build` can be run again after the parser or
 the flag limits change, without visiting the portal.
+
+A record already saved is fetched again when its row on the list has changed
+(a new version, a moved closing date, a new status); the old row is kept in
+its `.json` note under `history`.
+
+## Only the open notices, every night
+
+The portal lists about 1,400 open notices at a time, against more than 120,000
+closed ones. To follow the open ones only:
+
+```
+py -m redflags scrape --lists eproc manual --status Active
+py -m redflags scrape --lists awards --max-pages 100
+py -m redflags build
+```
+
+The first command takes a few hours the first time. The second collects the
+latest 1,000 awards, which the flags that compare buyers and categories need.
+
+After that, `py -m redflags daily` does the nightly update in one go:
+
+1. walks the open (Active) e-procurement and manual lists, saving new notices
+   and fetching again any whose row changed;
+2. walks the awards list from the newest until 30 awards in a row are ones
+   already saved (`daily:` in the settings);
+3. builds, with the AI reading below;
+4. publishes the dashboard to GitHub Pages (skip with `--no-publish`).
+
+A notice saved while open that is missing from the latest complete walk of
+the open list is shown as Closed, with a note saying when it left the list.
+
+### Run it automatically (Windows Task Scheduler)
+
+`scripts\daily.bat` runs the nightly job and writes a log to `logs\`.
+
+1. Open **Task Scheduler** and choose **Create Basic Task**.
+2. Name it `promise.lk red flags`, choose **Daily**, and a time when the
+   computer is on (for example 01:00).
+3. Choose **Start a program**, browse to `scripts\daily.bat` in this folder,
+   and set **Start in** to this folder (for example
+   `C:\redflags\Government-Procurement-Review`).
+4. Finish, then open the task's **Properties**: tick **Run whether user is
+   logged on or not**, and on **Conditions** untick **Start the task only if
+   the computer is on AC power** for a laptop.
+
+Check `logs\` the next morning. The computer has to be on and on a Sri Lankan
+network at that time.
+
+### AI reading of the documents
+
+Keyword search misses sections that are worded differently, and cannot read
+scanned PDFs. So `build` also has a language model read every notice's
+documents. It is set under `ai:` in `config/settings.yaml`; the default is
+Qwen4-35B-A3B through [OpenRouter](https://openrouter.ai).
+
+The model only finds things; the flag rules still decide every flag:
+
+- every finding must quote the document, and a finding whose quote is not in
+  the document's text is dropped (the log says how many);
+- a required section counts as present if either the keyword search or the
+  model found it, so the model can never remove a section and hide a red flag;
+- for values such as the fee or bid validity, the model's checked finding is
+  used in place of the keyword one;
+- scanned PDFs are sent as page pictures (the first 12 pages); findings from
+  them cannot be checked against text and say so on the dashboard;
+- each notice is read once, and again only when its documents change
+  (readings are kept in `data/ai/`).
+
+To switch it on, create an OpenRouter account, add credit, create a key, and
+save it on the computer that runs the job (Command Prompt, once):
+
+```
+setx OPENROUTER_API_KEY "the-key-you-were-given"
+```
+
+Close and reopen Command Prompt afterwards. The key is never written into the
+code or the settings. Reading all open notices once costs a few dollars at
+current prices; each night after that, cents. To use Qwen Cloud or a model
+running on this computer with Ollama instead, change `base_url`, `model` and
+`api_key_env` (examples are in the settings file). `--no-ai` builds without it.
+
+The documents are public, but they are sent to the AI service to be read.
+
+### The dashboard on GitHub Pages
+
+`py -m redflags publish` (and `daily`) push the dashboard to the `gh-pages`
+branch of this repository, replacing the previous copy. Once, in the
+repository on GitHub: **Settings → Pages → Build and deployment → Deploy from
+a branch**, branch `gh-pages`, folder `/ (root)`. The page is then at
+`https://veriteit.github.io/Government-Procurement-Review/`.
+
+Pushing uses this computer's git sign-in; on Windows, Git Credential Manager
+asks once the first time. **The page is public.** It names procuring entities
+and suppliers beside red flags, and carries the warning that the limits are
+provisional until `thresholds.provisional` is set to `false`.
 
 ## The red flags
 
@@ -179,14 +277,16 @@ recognised.
   to fill, the status filter, and the award pop-up's table of lots. A trial
   `scrape --limit 20` is the next check. It finds tables by their headings and
   fields by their labels rather than by fixed positions.
-- **Scanned documents are not read.** A PDF with no text layer is marked as
-  needing OCR and its flags stay at "no data".
-- **Documents are read in English only.**
+- **Without the AI reading, scanned documents are not read** and keyword
+  search works in English only. With it, scans (first 12 pages) and Sinhala
+  and Tamil documents are read, but how well Qwen reads Sinhala and Tamil has
+  not yet been checked on real notices.
 - **Facts taken from documents can be wrong.** They are found by pattern
-  matching, and each one carries the sentence it came from so that it can be
-  checked.
-- **The dashboard is a single file** rebuilt on each run. There is no server,
-  no accounts and no history of changes to a notice.
+  matching or by the AI reading, and each one carries the sentence it came
+  from so that it can be checked.
+- **The dashboard is a single file** rebuilt on each run. There is no server
+  and no accounts; earlier list rows of a changed notice are kept in its saved
+  note but not shown.
 - Check the portal's terms of use and `robots.txt` (saved by `probe`) before a
   full crawl, and keep the pace slow.
 
@@ -197,7 +297,8 @@ python -m pytest
 ```
 
 The scraper test starts the stand-in portal and drives Chrome through it; it
-is skipped if Chrome cannot be started. Set `CHROMEDRIVER` and `CHROME_BINARY`
+is skipped if Chrome cannot be started. The AI tests use a stand-in model
+service (`tests/fake_llm.py`), so they need no key and cost nothing. Set `CHROMEDRIVER` and `CHROME_BINARY`
 to point at specific executables if needed.
 
 ## Layout
@@ -205,7 +306,10 @@ to point at specific executables if needed.
 ```
 config/settings.yaml        portal addresses, pacing, methods, limits
 redflags/scraper/           Selenium crawler and the page parser
-redflags/documents.py       text and facts from bidding documents
+redflags/documents.py       text and facts from bidding documents (keyword search)
+redflags/ai.py              AI reading of the documents, with quote checks
+redflags/publish.py         puts the dashboard on GitHub Pages
+scripts/daily.bat           the nightly job, for Windows Task Scheduler
 redflags/flags/             flag catalogue and rules
 redflags/pipeline.py        saved pages -> records -> flags -> dashboard
 dashboard/template.html     the dashboard page
