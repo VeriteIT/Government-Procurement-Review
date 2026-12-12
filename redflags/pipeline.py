@@ -70,7 +70,7 @@ def read_documents(out_dir: str | Path, notices: list[dict], log=print) -> list[
         for doc in notice.get("documents") or []:
             if doc.get("status") != "ok" or not doc.get("file"):
                 continue
-            path = out / doc["file"]
+            path = out / doc["file"].replace("\\", "/")     # saved on Windows before paths were stored with "/"
             if not path.exists():
                 continue
             cache = out / "text" / safe_name(notice["ref"]) / (path.name + ".json")

@@ -162,16 +162,24 @@ def find_estimate(text: str) -> dict | None:
     return {"amount": amount, "currency": parse_currency(m.group(1)) or "LKR", "evidence": _sentence(text, m.start(), m.end())}
 
 
+OTHER_DATE_WORDS = (r"clos(?:e|ing)|opening|valid|validity|deadline|until|up\s+to|before|"
+                    r"delivery|submission|expir|bid\s+fee|issued?\s+(?:from|till|until)")
+
+
 def find_document_date(text: str) -> dict | None:
     """The date printed on the invitation (looked for on the first page only)."""
     first_page = text[:6000]
-    m = _first([r"(?:dated?|date)\s*[:\-]?\s*" + DATE, r"\n\s*" + DATE + r"\s*\n", DATE], first_page)
-    if not m:
-        return None
-    parsed = parse_date(m.group(1))
-    if not parsed:
-        return None
-    return {"date": iso(parsed), "evidence": _sentence(first_page, m.start(), m.end(), 80)}
+    for pattern in [r"(?:dated?|date)\s*[:\-]?\s*" + DATE, r"\n\s*" + DATE + r"\s*\n", DATE]:
+        for m in re.finditer(pattern, first_page, re.I):
+            # The first page also carries closing, opening and validity dates;
+            # those are not the date of the invitation.
+            before = first_page[max(0, m.start() - 90):m.start()]
+            if re.search(OTHER_DATE_WORDS, before, re.I):
+                continue
+            parsed = parse_date(m.group(1))
+            if parsed:
+                return {"date": iso(parsed), "evidence": _sentence(first_page, m.start(), m.end(), 80)}
+    return None
 
 
 def find_bid_validity(text: str) -> dict | None:
@@ -257,13 +265,18 @@ def find_contacts(text: str) -> dict:
     return {"emails": emails, "phones": phones}
 
 
+# Wording seen on promise.lk includes the portal's own "IFe-Q" (Invitation for
+# e-Quotation) form, with its Data Sheet, e-Quotation Submission Form and Price
+# Schedule, and notices headed "Bid Invitation".
 SECTION_TESTS = {
-    "tender_notice": r"invitation\s+(?:for|to)\s+bids?|procurement\s+notice|request\s+for\s+(?:quotations?|proposals?|bids?)",
-    "bidding_documents": r"instructions?\s+to\s+bidders|bid(?:ding)?\s+data\s+sheet|bidding\s+forms?|form\s+of\s+bid",
+    "tender_notice": r"invitation\s+(?:for|to)\s+(?:bids?|e-?\s?quotations?|quotations?)|bid\s+invitation|\bife-?q\b|"
+                     r"procurement\s+notice|request\s+for\s+(?:quotations?|proposals?|bids?)",
+    "bidding_documents": r"instructions?\s+to\s+(?:bidders|tenderers|vendors)|bid(?:ding)?\s+data\s+sheet|bidding\s+forms?|"
+                         r"form\s+of\s+bid|(?:bid|e-?\s?quotation|quotation)\s+submission\s+form",
     "technical_specifications": r"technical\s+specifications?|schedule\s+of\s+(?:requirements|supply)|bill\s+of\s+quantities|"
                                 r"scope\s+of\s+(?:work|services)|functional\s+requirements|terms\s+of\s+reference",
     "evaluation_criteria": r"evaluation\s+(?:and\s+qualification\s+)?criteria|qualification\s+criteria|award\s+criteria|"
-                           r"evaluation\s+of\s+bids",
+                           r"evaluation\s+of\s+bids|evaluation\s+and\s+award\s+will\s+be\s+made|award\s+will\s+be\s+made\s+(?:to|for|on)",
 }
 
 
@@ -282,7 +295,9 @@ def analyse(texts: list[dict]) -> dict:
     ordered = sorted(texts, key=lambda d: 0 if re.search(r"invitation|ifb|notice", d.get("name", ""), re.I) else 1)
     joined = "\n\n".join(d.get("text", "") for d in ordered)
     names = [d.get("name", "") for d in texts]
-    readable = [d for d in texts if len(d.get("text", "")) > 200]
+    # Page markers alone ("[page 1] ... [page 32]") are not text: a scan is not read.
+    readable = [d for d in texts if not d.get("needs_ocr")
+                and len(re.sub(r"\[page \d+\]|\s", "", d.get("text", ""))) > 200]
     facts = {
         "documents_read": len(readable),
         "documents_needing_ocr": sum(1 for d in texts if d.get("needs_ocr")),

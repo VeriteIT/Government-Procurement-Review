@@ -63,3 +63,31 @@ def test_pdf_text_extraction_and_scan_detection(tmp_path):
     sheet.showPage()
     sheet.save()
     assert documents.extract_text(blank)["needs_ocr"]
+
+
+def test_scanned_pages_are_not_counted_as_read():
+    """Page markers alone are not text: a 32-page scan seen on promise.lk had nothing else."""
+    from redflags import documents
+    scan = "".join(f"\n[page {i}]\n" for i in range(1, 33))
+    facts = documents.analyse([{"name": "Yaskawa Braking Units", "text": scan, "needs_ocr": True}])
+    assert facts["documents_read"] == 0 and facts["documents_needing_ocr"] == 1
+
+
+def test_invitation_date_is_not_a_closing_or_validity_date():
+    from redflags import documents
+    closing = "PROCUREMENT REFERENCE : DHS/SA/ICB/09/25 CLOSING AT 9.00 am SRI LANKA TIME ON: 19/01/2027 Bid valid till 17/07/2027"
+    assert documents.find_document_date(closing) is None
+    deadline = "Bids must reach the Director before 9.30 hrs on January 21, 2027 (Thursday)."
+    assert documents.find_document_date(deadline) is None
+    issued = "PROCUREMENT NO. : DHS/SA/ICB/09/25 Date of Bid Invitation/Issue : 08/12/2026 Closing on : 19/01/2027"
+    assert documents.find_document_date(issued)["date"] == "2026-12-08 00:00"
+
+
+def test_portal_ifeq_document_has_all_four_sections():
+    """The IFe-Q form promise.lk generates for an e-quotation (wording as seen, December 2026)."""
+    from redflags import documents
+    text = ("Primary Details Procurement Method Invitation for Quotations / Shopping Invitation Time 2026-11-08 09:02:05\n"
+            "Data Sheet ... Section III - Schedule of Requirements Section IV - Technical Specifications & Compliance with "
+            "Specifications Section V - e-Quotation Submission Form and Price Schedule 6.1 Vendors shall quote for full "
+            "quantity of all the items. e-Quotation evaluation and award will be made for the total price quoted.")
+    assert all(documents.find_sections(text, ["IFe-Q Document"]).values())

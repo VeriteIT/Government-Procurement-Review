@@ -24,7 +24,7 @@ from datetime import datetime
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from ..util import ROOT, clean, days_between, label_key, money, parse_date, to_lkr
+from ..util import ROOT, calendar_days, clean, days_between, label_key, money, parse_date, to_lkr
 from .catalogue import BY_ID, CATALOGUE
 
 
@@ -159,7 +159,7 @@ def r003(p, ctx):
         return result("R003", "no_data", "No notice was found for this award, so the bidding period is unknown.")
     if p["method_class"] == "direct":
         return result("R003", "na", "Direct contracting has no bidding period.")
-    days = days_between(p["start"], p["closing"])
+    days = calendar_days(p["start"], p["closing"])
     if days is None:
         return result("R003", "no_data", "The notice does not show both a bidding start and a closing date.")
     minimum = p["min_bid_days"] if p["min_bid_days"] is not None else ctx["t"]["default_min_bid_days"]
@@ -175,7 +175,7 @@ def r014(p, ctx):
         return result("R014", "no_data", "No notice was found for this award.")
     if p["method_class"] == "direct":
         return result("R014", "na", "Direct contracting has no bid opening.")
-    days = days_between(p["start"], p["opening"])
+    days = calendar_days(p["start"], p["opening"])
     if days is None:
         return result("R014", "no_data", "The notice does not show both a bidding start and a bid opening date.")
     same = days_between(p["closing"], p["opening"])
@@ -226,6 +226,11 @@ def r005(p, ctx):
     labels = {"tender_notice": "tender notice", "bidding_documents": "bidding document",
               "technical_specifications": "technical specifications", "evaluation_criteria": "evaluation criteria"}
     missing = [labels[k] for k in labels if not sections.get(k)]
+    if missing and not missing_dates and facts.get("documents_needing_ocr"):
+        # What was not found may be in the attachments that are scanned images.
+        return result("R005", "no_data",
+                      "Not found in the readable attachments: " + ", ".join(missing)
+                      + f"; {facts['documents_needing_ocr']} attachment(s) are scanned images and have not been read.", evidence)
     if missing or missing_dates:
         parts = []
         if missing:

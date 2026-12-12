@@ -25,3 +25,10 @@ def test_amounts_and_currencies():
     assert parse_currency("Rs. 200,000") == "LKR"
     assert parse_currency("US$ 25 million") == "USD"
     assert parse_currency("EUR") == "EUR"
+
+
+def test_calendar_days_ignore_the_time_of_day():
+    from redflags.util import calendar_days
+    # Seen on promise.lk: an ICB tender open 14:30 on 8 Dec to 14:00 on 19 Jan is 42 days, not 41.98.
+    assert calendar_days("2026-12-08 14:30", "2027-01-19 14:00") == 42
+    assert calendar_days("2026-12-08", None) is None

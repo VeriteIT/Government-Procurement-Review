@@ -692,7 +692,7 @@ class Crawler:
                             target.unlink(missing_ok=True)
                             entry["status"] = "skipped (larger than max_document_mb)"
                         else:
-                            entry.update(status="ok", file=str(target.relative_to(self.out)), bytes=size, sha256=digest.hexdigest())
+                            entry.update(status="ok", file=target.relative_to(self.out).as_posix(), bytes=size, sha256=digest.hexdigest())
                             self.stats["documents"] += 1
             except requests.RequestException as exc:
                 entry["status"] = f"error: {type(exc).__name__}"
@@ -731,7 +731,7 @@ class Crawler:
                 folder.mkdir(parents=True, exist_ok=True)
                 target = folder / f"{j:02d}_{safe_name(source.name)}"
                 source.replace(target)
-                entry.update(status="ok", file=str(target.relative_to(self.out)), bytes=target.stat().st_size,
+                entry.update(status="ok", file=target.relative_to(self.out).as_posix(), bytes=target.stat().st_size,
                              sha256=hashlib.sha256(target.read_bytes()).hexdigest())
                 self.stats["documents"] += 1
             else:

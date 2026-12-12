@@ -136,6 +136,18 @@ def days_between(start: Any, end: Any) -> float | None:
     return (b - a).total_seconds() / 86400.0
 
 
+def calendar_days(start: Any, end: Any) -> int | None:
+    """Whole calendar days from one date to another, ignoring the time of day.
+
+    Minimum bidding periods are counted in days: bidding that opens at 14:30
+    on 8 December and closes at 14:00 on 19 January has been open 42 days.
+    """
+    a, b = parse_date(start), parse_date(end)
+    if not a or not b:
+        return None
+    return (b.date() - a.date()).days
+
+
 # ---------------------------------------------------------------------------
 # Money
 # ---------------------------------------------------------------------------
