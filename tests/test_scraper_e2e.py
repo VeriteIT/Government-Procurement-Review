@@ -90,3 +90,33 @@ def test_flags_from_scraped_records(scraped):
     assert "R021" in flags("2026050455004")                    # points-based evaluation
     assert "R061" in flags("2026050455004")                    # award two days after closing
     assert "R005" in flags("2026091455005")                    # no documents attached
+
+
+def test_silent_portal_is_reported_unreachable(tmp_path):
+    """A server that accepts connections but never answers (what promise.lk does
+    to connections from abroad) must stop the run, not produce empty pages."""
+    import socket
+
+    from selenium.common.exceptions import WebDriverException
+
+    from redflags.scraper.crawl import Crawler, PortalUnreachable
+
+    silent = socket.socket()
+    silent.bind(("127.0.0.1", 0))
+    silent.listen(8)
+    base = f"http://127.0.0.1:{silent.getsockname()[1]}"
+    settings = copy.deepcopy(load_settings())
+    settings["portal"]["base_url"] = base
+    settings["crawl"]["page_timeout_seconds"] = 3
+    crawler = Crawler(settings, tmp_path, log=lambda *a: None)
+    try:
+        crawler.start()
+    except WebDriverException as exc:
+        silent.close()
+        pytest.skip(f"Chrome could not be started here: {str(exc).splitlines()[0]}")
+    try:
+        with pytest.raises(PortalUnreachable):
+            crawler.check_access()
+    finally:
+        crawler.close()
+        silent.close()

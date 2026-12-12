@@ -199,9 +199,16 @@ class Crawler:
         time.sleep(0.4)
 
     def get(self, url: str) -> None:
+        before = self.driver.current_url
         try:
             self.driver.get(url)
         except TimeoutException:
+            # A server that never answers leaves the browser on the page it was
+            # already showing (the blank start page on the first visit), so
+            # there is nothing to use and the error-page check below cannot see it.
+            now = self.driver.current_url
+            if now.startswith(("data:", "about:")) or (now == before and now != url):
+                raise PortalUnreachable(f"no answer within {self.timeout} seconds (ERR_TIMED_OUT)")
             self.log(f"  page load timed out, using what has loaded: {url}")
         except WebDriverException as exc:
             raise PortalUnreachable(str(exc).splitlines()[0]) from exc
