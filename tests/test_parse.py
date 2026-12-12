@@ -73,3 +73,59 @@ def test_list_rows_keyed_by_column_heading():
     assert [r["_key"] for r in rows] == ["2025092255182", "2025092255183"]
     assert rows[0]["Title"] == "Cards" and rows[0]["_links"][0]["href"] == "https://promise.lk/?id=1"
     assert rows[1]["_links"][0]["href"] == ""
+
+
+# The award pop-up as promise.lk draws it (December 2026 probe): a label/value
+# table, then a DataTables table with one row per lot. Values are fictional.
+AWARD_POPUP = (
+    "<div class='modal'><table class='table'><tbody>"
+    "<tr><th>Ref No.</th><td>AW90010</td></tr>"
+    "<tr><th>Name of the Procuring Entity</th><td>Demo Harbour Corporation (fictional)</td></tr>"
+    "<tr><th>Title of the Procurement / Description</th><td>Repairs to net mending hall</td></tr>"
+    "<tr><th>Procurement Reference No</th><td>20260721100999</td></tr>"
+    "<tr><th>Contract Value in LKR (excluding taxes)</th><td>{total}</td></tr>"
+    "</tbody></table>"
+    "<table class='dataTable'><thead><tr>"
+    "<th>Package / Lot No.</th><th>Total Number of Bids Received</th><th>Successful Bidder - Name</th>"
+    "<th>Successful Bidder - Reg No</th><th>Currency</th><th>Contract Value (excluding taxes)</th>"
+    "<th>Contract Value in LKR (excluding taxes)</th><th>Contract Value Formula</th><th>Date of Award</th>"
+    "<th>Local Agent - Name</th><th>Remarks</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>"
+)
+
+
+def _lot_row(lot, bids, supplier, value, date):
+    return (f"<tr><td>{lot}</td><td>{bids}</td><td>{supplier}</td><td>-</td><td>LKR</td><td>{value}</td>"
+            f"<td>{value}</td><td></td><td>{date}</td><td></td><td></td><td></td></tr>")
+
+
+def test_award_popup_with_one_lot_fills_the_award():
+    html = AWARD_POPUP.format(total="28,219,250.00", rows=_lot_row("", "1", "Demo Construction (fictional)", "28,219,250.00", "2026-12-10"))
+    a = parse.parse_award(html, "https://promise.lk/a", {"Date of Award": "2026-12-10"})
+    assert a["title"] == "Repairs to net mending hall"
+    assert a["supplier_name"] == "Demo Construction (fictional)" and a["bids_received"] == 1
+    assert a["value"] == 28219250.0 and a["currency"] == "LKR" and a["award_date"] == "2026-12-10 00:00"
+    assert "supplier_reg_no" not in a                              # "-" means not published
+    assert parse.split_lots(a) == [a]
+
+
+def test_award_popup_with_two_lots_splits_into_two_records():
+    rows = (_lot_row("1", "3", "Demo Builders (fictional)", "10,000,000.00", "2026-12-10")
+            + _lot_row("2", "1", "Demo Paving (fictional)", "5,000,000.00", ""))
+    a = parse.parse_award(AWARD_POPUP.format(total="15,000,000.00", rows=rows), "https://promise.lk/a",
+                          {"Date of Award": "2026-12-11"})
+    assert "supplier_name" not in a and len(a["lots"]) == 2
+    first, second = parse.split_lots(a)
+    assert (first["lot"], first["supplier_name"], first["bids_received"], first["value_lkr"]) == (
+        "1", "Demo Builders (fictional)", 3, 10000000.0)
+    assert (second["lot"], second["supplier_name"], second["bids_received"], second["value_lkr"]) == (
+        "2", "Demo Paving (fictional)", 1, 5000000.0)
+    assert second["award_date"] == "2026-12-11 00:00"              # lot row left it out: the award's date is kept
+    assert first["ref"] == second["ref"] == "AW90010" and first["lot_of"] == 2
+    assert first["procurement_ref"] == "20260721100999"
+
+
+def test_notice_funding_bid_number_and_location():
+    html = ("<table><tr><td>Procurement Ref No.</td><td>20261209100001</td></tr>"
+            "<tr><td>Bid No</td><td>DEMO/FO/199/2026</td></tr><tr><td>Funding</td><td>Foreign</td></tr></table>")
+    n = parse.parse_notice(html, "https://promise.lk/n", "manual", {"Location": "Ragama"})
+    assert (n["bid_no"], n["funding"], n["location"]) == ("DEMO/FO/199/2026", "Foreign", "Ragama")

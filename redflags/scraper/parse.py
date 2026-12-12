@@ -38,14 +38,17 @@ NOTICE_FIELDS: dict[str, list[str]] = {
     "estimated_value": ["estimated value", "estimated cost", "total cost estimate", "tce", "estimate"],
     "currency": ["currency"],
     "status": ["status", "procurement status", "notice status"],
-    "funding": ["source of funds", "funding source", "funded by", "funding agency"],
+    "funding": ["source of funds", "funding source", "funded by", "funding agency", "funding"],
+    "bid_no": ["bid no", "bid number", "tender no", "tender number"],
+    "location": ["location", "delivery location", "project location"],
 }
 
 AWARD_FIELDS: dict[str, list[str]] = {
     "ref": ["ref no", "reference no", "award ref no", "award reference no", "award no"],
     "procurement_ref": ["procurement reference no", "procurement ref no", "procurement reference number"],
     "contract_file_no": ["contract file number", "contract file no", "file number", "contract no"],
-    "title": ["title", "procurement title", "description", "name of the procurement",
+    "title": ["title of the procurement description", "title of the procurement", "title", "procurement title",
+              "description", "name of the procurement",
               "procurement name", "description of the contract", "contract description", "subject"],
     "procuring_entity": ["name of the procuring entity", "procuring entity", "procurement entity"],
     "procuring_entity_reg_no": ["procuring entity reg no", "procuring entity registration no", "pe reg no"],
@@ -346,6 +349,55 @@ def _finish(record: dict, kind: str) -> dict:
     return record
 
 
+# Fields that belong to one lot of an award. promise.lk shows them in a table
+# with one row per package or lot, under the award's own label/value table.
+LOT_FIELDS = ("lot", "bids_received", "supplier_name", "supplier_reg_no", "supplier_address",
+              "currency", "value", "value_lkr", "award_date", "remarks")
+
+
+def parse_lots(soup: BeautifulSoup) -> list[dict]:
+    """Rows of an award's lots table, each as a dict of award fields."""
+    lots = []
+    for table in parse_tables(soup):
+        if not table["headers"]:
+            continue
+        columns = []
+        for head in table["headers"]:
+            matched, _ = _match_fields([(head, "x")], AWARD_FIELDS)
+            columns.append(next(iter(matched), None))
+        if not {"supplier_name", "bids_received"} & set(columns):
+            continue
+        for row in table["rows"]:
+            lot = {}
+            for field, value in zip(columns, row["cells"]):
+                if field in LOT_FIELDS and value not in ("", "-", "–", "N/A"):
+                    lot.setdefault(field, value)
+            if lot:
+                lots.append(_finish(lot, "award"))
+    return lots
+
+
+def split_lots(award: dict) -> list[dict]:
+    """One record per lot: the award's own fields, overlaid with the lot's.
+
+    An award with a single lot (or none listed) stays one record.
+    """
+    lots = award.get("lots") or []
+    if len(lots) <= 1:
+        return [award]
+    out = []
+    for i, lot in enumerate(lots, 1):
+        record = {k: v for k, v in award.items() if k != "lots" and k not in LOT_FIELDS and not k.startswith(LOT_FIELDS)}
+        for shared in ("award_date", "award_date_text", "currency"):     # kept when the lot row leaves them out
+            if award.get(shared) and shared not in lot:
+                record[shared] = award[shared]
+        record.update(lot)
+        record["lot"] = lot.get("lot") or str(i)
+        record["lot_of"] = len(lots)
+        out.append(record)
+    return out
+
+
 def parse_notice(html: str, base_url: str = "", notice_type: str = "", list_row: dict | None = None) -> dict:
     soup = soup_of(html)
     for junk in soup(["script", "style", "noscript"]):
@@ -386,6 +438,11 @@ def parse_award(html: str, base_url: str = "", list_row: dict | None = None) -> 
         if list_row.get("_key") and str(list_row["_key"]).upper().startswith("AW"):
             record.setdefault("ref", list_row["_key"])
     record = _finish(record, "award")
+    lots = parse_lots(soup)
+    if len(lots) == 1:
+        for field, value in lots[0].items():
+            record.setdefault(field, value)
+    record["lots"] = lots
     record["documents"] = find_documents(soup, base_url)
     record["source_url"] = base_url
     record["raw_fields"] = raw

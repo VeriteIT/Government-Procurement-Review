@@ -6,11 +6,15 @@ the field review, and deliberately builds each list a different way, so the
 scraper is exercised on every page mechanic it claims to handle:
 
   eproc    server pages, status filter in a form, "Next" link, record opens by link
-  manual   one page driven by scripts, status dropdown, "Next" button,
-           record opens in a pop-up loaded on demand, download links and a
-           download button with no address
+  manual   one page driven by scripts that fills its table only after a
+           delay (promise.lk fetches a whole list before drawing it), a status
+           <select> hidden behind a select2-style widget with "Active" already
+           chosen and a separate Search button, "Next" button, record opens in a
+           pop-up loaded on demand, download links and a download button with
+           no address
   awards   server pages, numbered pages only, record opens in the same tab,
-           fields appear only after clicking "Detailed View"
+           fields appear only after clicking "Detailed View", laid out as on
+           promise.lk: a label/value table, then a table with one row per lot
 
 All names in it are fictional.
 
@@ -27,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 PAGE_SIZE = 3
+LIST_LOAD_MS = 8000      # how long the manual list takes to fill its table (promise.lk: up to minutes)
 
 EPROC = [
     {"ref": f"20260{m}15000{i}", "title": title, "entity": "Demo Education Services Department (fictional)",
@@ -59,7 +64,9 @@ MANUAL = [
 AWARDS = [
     {"ref": "AW90001", "pref": "2026021455001", "file": "DEMO/RD/01/2026", "entity": "Demo Provincial Road Authority (fictional)", "ereg": "P900001",
      "category": "Works", "lot": "1", "supplier": "Dummy Constructions (fictional)", "sreg": "PV 900101", "value": "410,000,000.00",
-     "currency": "LKR", "lkr": "410,000,000.00", "date": "2026-04-12", "bids": "3", "title": "Construction of two-lane bridge at river crossing"},
+     "currency": "LKR", "lkr": "410,000,000.00", "date": "2026-04-12", "bids": "3", "title": "Construction of two-lane bridge at river crossing",
+     "more_lots": [{"lot": "2", "supplier": "Placeholder Builders (fictional)", "sreg": "-", "value": "95,000,000.00",
+                    "currency": "LKR", "lkr": "95,000,000.00", "date": "2026-04-12", "bids": "2"}]},
     {"ref": "AW90002", "pref": "2026030955002", "file": "DEMO/WB/07/2026", "entity": "Demo Urban Water Board (fictional)", "ereg": "P900002",
      "category": "Works", "lot": "", "supplier": "Example Engineering Co (fictional)", "sreg": "PV 900102", "value": "3,900,000.00",
      "currency": "USD", "lkr": "1,170,000,000.00", "date": "2026-12-01", "bids": "1", "title": "Design and build of water treatment plant extension"},
@@ -161,20 +168,38 @@ def notice_fields(n: dict) -> str:
     return out
 
 
+LOT_COLUMNS = ["Package / Lot No.", "Total Number of Bids Received", "Successful Bidder - Name", "Successful Bidder - Reg No",
+               "Currency", "Contract Value (excluding taxes)", "Contract Value in LKR (excluding taxes)", "Contract Value Formula",
+               "Date of Award", "Local Agent - Name", "Local Agent - Reg No", "Remarks", ""]
+
+
 def award_fields(a: dict) -> str:
-    rows = [("Ref No.", a["ref"]), ("Procurement Reference No", a["pref"]), ("Contract File Number", a["file"]),
-            ("Name of the Procuring Entity", a["entity"]), ("Procuring Entity Reg. No.", a["ereg"]), ("Category", a["category"]),
-            ("Package / Lot No.", a["lot"]), ("Successful Bidder - Name", a["supplier"]), ("Successful Bidder - Reg No", a["sreg"]),
-            ("Contract Value (excluding taxes)", a["value"]), ("Currency", a["currency"]),
-            ("Contract Value in LKR (excluding taxes)", a["lkr"]), ("Date of Award", a["date"]),
-            ("Total Number of Bids Received", a["bids"]), ("Remarks", "")]
-    return "<table>" + "".join(f"<tr><th>{esc(k)}</th><td>{esc(v)}</td></tr>" for k, v in rows) + "</table>"
+    lots = [a] + a.get("more_lots", [])
+    total = sum(float(x["lkr"].replace(",", "")) for x in lots)
+    rows = [("Ref No.", a["ref"]), ("Name of the Procuring Entity", a["entity"]), ("Procuring Entity Reg. No.", a["ereg"]),
+            ("Title of the Procurement / Description", a["title"]), ("Procurement Reference No", a["pref"]),
+            ("Contract File Number", a["file"]), ("Category", a["category"]),
+            ("Contract Value in LKR (excluding taxes)", f"{total:,.2f}")]
+    out = "<table>" + "".join(f"<tr><th>{esc(k)}</th><td>{esc(v)}</td></tr>" for k, v in rows) + "</table>"
+    out += "<table class='dataTable'><thead><tr>" + "".join(f"<th>{esc(c)}</th>" for c in LOT_COLUMNS) + "</tr></thead><tbody>"
+    for x in lots:
+        cells = [x["lot"], x["bids"], x["supplier"], x["sreg"], x["currency"], x["value"], x["lkr"], "", x["date"], "", "", "", ""]
+        out += "<tr>" + "".join(f"<td>{esc(c)}</td>" for c in cells) + "</tr>"
+    return out + "</tbody></table>"
 
 
 MANUAL_SCRIPT = """
 <script>
 const ALL = __DATA__; const SIZE = __SIZE__; let pageNo = 0;
-function current() { const s = document.getElementById('status').value; return ALL.filter(n => n.status === s); }
+function current() {
+  const s = document.getElementById('status'), t = s.options[s.selectedIndex].text;
+  return t === 'Any' ? ALL : ALL.filter(n => n.status === t);
+}
+function load() {
+  document.getElementById('body').innerHTML = '<tr><td class="dataTables_empty" colspan="5">Loading...</td></tr>';
+  pageNo = 0;
+  setTimeout(draw, __LOAD_MS__);
+}
 function draw() {
   const rows = current(); const part = rows.slice(pageNo * SIZE, pageNo * SIZE + SIZE);
   document.getElementById('body').innerHTML = part.map(n =>
@@ -189,7 +214,7 @@ function showNotice(ref) {
   m.classList.add('show');
   setTimeout(() => fetch('/api/notice?ref=' + ref).then(r => r.text()).then(t => { document.getElementById('modal-body').innerHTML = t; }), 300);
 }
-window.addEventListener('load', () => setTimeout(draw, 200));
+window.addEventListener('load', load);
 </script>
 """
 
@@ -238,9 +263,16 @@ class Handler(BaseHTTPRequestHandler):
             n = next((x for x in EPROC if x["ref"] == q.get("id")), None)
             return self.send(page("e-Procurement Notice", f"<h3>{esc(n['title'])}</h3>" + notice_fields({**n, 'docs': 'none'})))
         if p == "vendor_cont" and a == "all_procurements" and kind == "m":
-            script = MANUAL_SCRIPT.replace("__DATA__", json.dumps(MANUAL)).replace("__SIZE__", str(PAGE_SIZE))
-            body = ("<h3>Manual Procurement Notices</h3><label>Status</label> <select id='status' onchange='pageNo=0;draw()'>"
-                    "<option>Active</option><option>Closed</option></select>"
+            script = (MANUAL_SCRIPT.replace("__DATA__", json.dumps(MANUAL)).replace("__SIZE__", str(PAGE_SIZE))
+                      .replace("__LOAD_MS__", str(LIST_LOAD_MS)))
+            hidden = ("border:0;clip:rect(0 0 0 0);height:1px;margin:-1px;overflow:hidden;padding:0;"
+                      "position:absolute;width:1px;white-space:nowrap")
+            body = ("<h3>Manual Procurement Notices</h3><form id='form'><label>Status</label> "
+                    f"<select id='status' class='select2-hidden-accessible' aria-hidden='true' tabindex='-1' style='{hidden}' "
+                    "onchange=\"document.getElementById('shown').textContent = this.options[this.selectedIndex].text\">"
+                    "<option value='0'>Any</option><option value='2' selected>Active</option><option value='4'>Closed</option></select>"
+                    "<span id='shown' class='select2-selection'>Active</span> "
+                    "<button type='button' id='button' onclick='load()'>Search</button></form>"
                     "<table><thead><tr><th>Ref No</th><th>Title</th><th>Procurement Entity</th><th>Closing</th><th>Action</th></tr></thead>"
                     "<tbody id='body'></tbody></table>"
                     "<button id='prev' onclick='pageNo--;draw()'>Previous</button> <button id='next' onclick='pageNo++;draw()'>Next</button>"

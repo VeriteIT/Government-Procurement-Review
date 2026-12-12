@@ -173,11 +173,12 @@ recognised.
 
 ## What is not done yet
 
-- **The scraper has not been run against the live portal.** It was built and
-  tested against a stand-in site (`tests/mock_portal.py`) that uses the field
-  labels recorded from promise.lk and three different page designs. It finds
-  tables by their headings and fields by their labels rather than by fixed
-  positions, but the first real run will need adjustments. Run `probe` first.
+- **The scraper has only been probed against the live portal, not run in
+  full.** It was built against a stand-in site (`tests/mock_portal.py`), then
+  adjusted after a first `probe` in December 2026: lists that take a long time
+  to fill, the status filter, and the award pop-up's table of lots. A trial
+  `scrape --limit 20` is the next check. It finds tables by their headings and
+  fields by their labels rather than by fixed positions.
 - **Scanned documents are not read.** A PDF with no text layer is marked as
   needing OCR and its flags stay at "no data".
 - **Documents are read in English only.**

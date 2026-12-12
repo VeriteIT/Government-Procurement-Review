@@ -39,7 +39,8 @@ def build_records(out_dir: str | Path, settings: dict, log=print) -> tuple[list[
                 record = parse.parse_award(html, meta.get("url") or spec["url"], row)
                 record["ref"] = record.get("ref") or meta["key"]
                 record["scraped_at"] = meta.get("fetched_at")
-                awards[record["ref"]] = record
+                for part in parse.split_lots(record):
+                    awards[(part["ref"], part.get("lot_of") and part.get("lot"))] = part
             count += 1
         log(f"  {list_id}: {count} records")
     notice_list, award_list = list(notices.values()), list(awards.values())

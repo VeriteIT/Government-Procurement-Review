@@ -29,6 +29,9 @@ portal:
 crawl:
   delay_seconds: 2.5        # pause between page loads; keep this polite
   page_timeout_seconds: 45
+  # promise.lk loads a whole list (every Active or every Closed notice) in one
+  # request before it shows the first page; allow that this long.
+  list_load_timeout_seconds: 600
   max_pages_per_list: 0     # 0 = no limit
   max_details_per_list: 0   # 0 = no limit
   download_documents: true

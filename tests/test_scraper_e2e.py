@@ -81,6 +81,19 @@ def test_award_fields_behind_the_detailed_view_tab(scraped):
     assert a["bids_received"] == 1 and a["award_date"] == "2026-12-01 00:00"
 
 
+def test_hidden_status_filter_reaches_closed_notices(scraped):
+    """The manual list hides its status <select> behind a widget and starts on Active."""
+    by_ref = {n["ref"]: n for n in scraped["notices"]}
+    assert {m["ref"]: by_ref[m["ref"]]["status"] for m in mock_portal.MANUAL} == {m["ref"]: m["status"] for m in mock_portal.MANUAL}
+
+
+def test_award_with_two_lots_becomes_two_records(scraped):
+    lots = sorted((a for a in scraped["awards"] if a["ref"] == "AW90001"), key=lambda a: a["lot"])
+    assert [(a["lot"], a["supplier_name"], a["bids_received"], a["value_lkr"]) for a in lots] == [
+        ("1", "Dummy Constructions (fictional)", 3, 410000000.0), ("2", "Placeholder Builders (fictional)", 2, 95000000.0)]
+    assert all(a["procurement_ref"] == "2026021455001" for a in lots)
+    assert all(a["title"] == "Construction of two-lane bridge at river crossing" for a in lots)
+
 def test_flags_from_scraped_records(scraped):
     data = engine.run(scraped["notices"], scraped["awards"], scraped["settings"])
     by_id = {p["id"]: p for p in data["processes"]}
@@ -120,3 +133,28 @@ def test_silent_portal_is_reported_unreachable(tmp_path):
     finally:
         crawler.close()
         silent.close()
+
+
+def test_probe_waits_for_a_slow_list_and_tries_the_closed_filter(tmp_path):
+    """promise.lk draws a list only after fetching all of it; the first probe saved empty tables."""
+    from selenium.common.exceptions import WebDriverException
+
+    from redflags.scraper.crawl import Crawler
+
+    server, base = mock_portal.start()
+    settings = mock_portal.settings_for(base, copy.deepcopy(load_settings()))
+    crawler = Crawler(settings, tmp_path, log=lambda *a: None)
+    try:
+        crawler.start()
+    except WebDriverException as exc:
+        server.shutdown()
+        pytest.skip(f"Chrome could not be started here: {str(exc).splitlines()[0]}")
+    try:
+        report = crawler.probe().read_text(encoding="utf-8")
+    finally:
+        crawler.close()
+        server.shutdown()
+    manual = report.split("LIST manual")[1].split("LIST awards")[0]
+    assert "rows the scraper can see: 1" in manual                   # one Active manual notice
+    assert "filter applied" in manual and "rows the scraper can see: 3" in manual   # first page of Closed
+    assert (tmp_path / "probe" / "manual_closed_detail.html").exists()

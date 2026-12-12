@@ -31,7 +31,6 @@ from selenium.common.exceptions import (
 )
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.support.ui import Select
 
 from ..util import clean, safe_name, write_json
 from . import parse
@@ -124,6 +123,51 @@ return Array.from(root.querySelectorAll('a,button,input[type=button]')).filter(e
   const h = (el.getAttribute('href') || '').trim().toLowerCase();
   return t.includes('download') && (!h || h.startsWith('#') || h.startsWith('javascript')) && el.offsetParent !== null;
 });
+"""
+
+
+# DataTables writes both "No data available" and "Loading..." into the same
+# cell, so the text decides which one it is.
+EMPTY_TABLE_JS = r"""
+return Array.from(document.querySelectorAll('td.dataTables_empty'))
+  .some(td => td.offsetParent !== null && !td.closest('.modal') && !/loading|processing|please wait/i.test(td.innerText));
+"""
+
+# Rows of the results table as it is now, so a reload can be recognised by
+# those rows leaving the page (DataTables builds new rows for new data).
+MARK_STALE_JS = r"""
+document.querySelectorAll('tr[data-rf-row]').forEach(tr => tr.setAttribute('data-rf-stale', '1'));
+"""
+
+LOADING_JS = r"""
+return !!document.querySelector('tr[data-rf-stale]') || !!(window.jQuery && window.jQuery.active) ||
+  Array.from(document.querySelectorAll('.dataTables_processing')).some(el => el.offsetParent !== null);
+"""
+
+SET_SELECT_JS = r"""
+const s = arguments[0];
+s.value = arguments[1];
+s.dispatchEvent(new Event('change', {bubbles: true}));
+"""
+
+SELECTED_TEXT_JS = r"""
+const s = arguments[0];
+return s.selectedIndex >= 0 ? s.options[s.selectedIndex].textContent : '';
+"""
+
+# The 'show N entries' control of a paged table inside ``root``, when that
+# table has more than one page.
+INNER_PAGED_JS = r"""
+const root = arguments[0];
+const next = Array.from(root.querySelectorAll('.paginate_button.next, li.next'))
+  .find(el => !/\bdisabled\b/.test(el.className));
+if (!next) return null;
+return Array.from(root.querySelectorAll('select')).find(s => /length/i.test((s.name || '') + (s.id || ''))) || null;
+"""
+
+DATATABLE_INFO_JS = r"""
+const info = Array.from(document.querySelectorAll('.dataTables_info')).find(el => !el.closest('.modal'));
+return info ? info.innerText.trim() : '';
 """
 
 
@@ -256,57 +300,122 @@ class Crawler:
 
     # -- list controls ------------------------------------------------------
 
-    def apply_status(self, status: str) -> bool:
-        """Set the list's status filter. False when no such control exists."""
+    def wait_for_list(self) -> bool:
+        """Wait until the results table has rows, or says it has none.
+
+        promise.lk fetches a whole list in one request before drawing the
+        first page, which can take minutes for the e-procurement list, so the
+        limit here is ``list_load_timeout_seconds``, not the page timeout.
+        """
+        limit = float(self.cfg.get("list_load_timeout_seconds") or 600)
+        started = time.time()
+
+        def loaded() -> bool:
+            if self.js(LOADING_JS):
+                return False
+            return bool(self.signature()) or bool(self.js(EMPTY_TABLE_JS))
+
+        ok = self.wait_until(loaded, limit, step=1.0)
+        took = time.time() - started
+        if not ok:
+            self.log(f"  the list had not loaded after {limit:.0f} seconds")
+        elif took > 15:
+            self.log(f"  the list took {took:.0f} seconds to load")
+        time.sleep(0.4)
+        return ok
+
+    def reload_list(self, action) -> bool:
+        """Run ``action`` (a click or a filter change) and wait for the table to be redrawn."""
+        self.rows()
+        self.js(MARK_STALE_JS)
+        action()
+        return self.wait_for_list()
+
+    def apply_status(self, status: str) -> str:
+        """Set the list's status filter.
+
+        Returns "applied", "absent" (no such control on the page) or "failed"
+        (the control was set but the list did not reload).
+        """
         want = status.strip().lower()
         for select in self.driver.find_elements(By.TAG_NAME, "select"):
             try:
-                options = {clean(o.text).lower(): o for o in select.find_elements(By.TAG_NAME, "option")}
+                # textContent and a script rather than clicking options:
+                # promise.lk hides the real <select> behind a select2 widget.
+                options = {
+                    clean(o.get_attribute("textContent")).lower(): o.get_attribute("value")
+                    for o in select.find_elements(By.TAG_NAME, "option")
+                }
             except StaleElementReferenceException:
                 continue
             if want not in options:
                 continue
-            before = self.signature()
-            Select(select).select_by_visible_text(options[want].text)
+            if clean(self.js(SELECTED_TEXT_JS, select)).lower() == want:
+                return "applied"            # the list already shows this status
             form = self.js("return arguments[0].form", select)
+            submit = None
             if form is not None:
                 buttons = form.find_elements(
                     By.CSS_SELECTOR, "button[type=submit],input[type=submit],button.btn-primary,button[type=button]"
                 )
                 submit = next((b for b in buttons if re.search(r"search|filter|submit|go|view|show", (b.text or b.get_attribute("value") or ""), re.I)), None)
+
+            def choose():
+                self.js(SET_SELECT_JS, select, options[want])
                 if submit is not None:
                     self.click(submit)
-            self.wait_until(lambda: self.signature() != before, 6)
-            self.wait_ready()
-            return True
+
+            if self.reload_list(choose):
+                return "applied"
+            self.log(f"  the list did not reload after choosing status {status}")
+            return "failed"
         tabs = self.js(FIND_BY_TEXT_JS, [want], None)
         if tabs:
-            before = self.signature()
-            self.click(tabs[0])
-            self.wait_until(lambda: self.signature() != before, 6)
-            self.wait_ready()
-            return True
-        return False
+            return "applied" if self.reload_list(lambda: self.click(tabs[0])) else "failed"
+        return "absent"
+
+    @staticmethod
+    def _best_length(select) -> int | None:
+        """The largest page length (at most 100) a 'show N entries' control offers."""
+        try:
+            name = (select.get_attribute("name") or "") + (select.get_attribute("id") or "")
+            values = [o.get_attribute("value") or "" for o in select.find_elements(By.TAG_NAME, "option")]
+        except StaleElementReferenceException:
+            return None
+        numeric = [int(v) for v in values if v.isdigit()]
+        if len(numeric) >= 2 and len(numeric) == len([v for v in values if v.lstrip("-").isdigit()]) and (
+            "length" in name.lower() or set(numeric) & {10, 25, 50, 100}
+        ):
+            return max((n for n in numeric if n <= 100), default=None)
+        return None
 
     def maximise_page_length(self) -> None:
         """Ask for the longest page a 'show N entries' control offers (at most 100)."""
         for select in self.driver.find_elements(By.TAG_NAME, "select"):
-            try:
-                name = (select.get_attribute("name") or "") + (select.get_attribute("id") or "")
-                values = [o.get_attribute("value") or "" for o in select.find_elements(By.TAG_NAME, "option")]
-            except StaleElementReferenceException:
+            if self.js("return !!arguments[0].closest('.modal')", select):
                 continue
-            numeric = [int(v) for v in values if v.isdigit()]
-            if len(numeric) >= 2 and len(numeric) == len([v for v in values if v.lstrip("-").isdigit()]) and (
-                "length" in name.lower() or set(numeric) & {10, 25, 50, 100}
-            ):
-                best = max((n for n in numeric if n <= 100), default=None)
-                if best:
-                    before = self.signature()
-                    Select(select).select_by_value(str(best))
-                    self.wait_until(lambda: self.signature() != before, 5)
-                    self.wait_ready()
-                return
+            best = self._best_length(select)
+            if best is None:
+                continue
+            if select.get_attribute("value") != str(best):
+                before = self.signature()
+                self.js(SET_SELECT_JS, select, str(best))
+                self.wait_until(lambda: self.signature() != before, 30)
+                self.wait_ready()
+            return
+
+    def expand_inner_tables(self, root) -> None:
+        """Show every row of a paged table inside a dialog (an award's lots)."""
+        select = self.js(INNER_PAGED_JS, root)
+        if select is None:
+            return
+        best = self._best_length(select)
+        if best is None:
+            return
+        self.js(SET_SELECT_JS, select, str(best))
+        if not self.wait_until(lambda: self.js(INNER_PAGED_JS, root) is None, 10):
+            self.log(f"    more than {best} rows in a table inside the record; only the first {best} were saved")
+        self.wait_ready()
 
     def go_next(self, page_no: int) -> bool:
         texts = [t.lower() for t in self.portal.get("next_page_texts", [])]
@@ -335,8 +444,13 @@ class Crawler:
             self.log(f"[{list_id}] {spec['label']}" + (f", status {status}" if status else ""))
             self.get(spec["url"])
             self.pause(0.5)
+            self.wait_for_list()
             label = status or "all"
-            if status and not self.apply_status(status):
+            applied = self.apply_status(status) if status else "applied"
+            if applied == "failed":
+                self.stats["errors"] += 1
+                continue
+            if applied == "absent":
                 if tried_unfiltered:
                     continue
                 self.log("  no status filter found on this page; reading the list as shown")
@@ -401,6 +515,7 @@ class Crawler:
         except (NoSuchWindowException, WebDriverException):
             pass
         self.get(url)
+        self.wait_for_list()
         if status:
             self.apply_status(status)
         self.maximise_page_length()
@@ -511,6 +626,7 @@ class Crawler:
                     pass
         meta["url"] = driver.current_url
         if root is not None:
+            self.expand_inner_tables(root)
             inner = self.js("return arguments[0].outerHTML", root)
             html = f"<html><head><meta charset='utf-8'><base href='{driver.current_url}'></head><body>{inner}</body></html>"
         else:
@@ -631,7 +747,9 @@ class Crawler:
         """Save one page of each list and one record from each, plus a report.
 
         The report describes what the pages are made of, so the scraper can be
-        tuned to the real portal without anyone reading HTML by hand.
+        tuned to the real portal without anyone reading HTML by hand. Notice
+        lists are also switched to their second status (Closed), to check the
+        status filter and to sample an older record.
         """
         folder = self.out / "probe"
         folder.mkdir(parents=True, exist_ok=True)
@@ -643,38 +761,36 @@ class Crawler:
         except requests.RequestException as exc:
             report += [f"robots.txt: could not be fetched ({type(exc).__name__})", ""]
 
+        loader_saved = False
         for list_id, spec in self.portal["lists"].items():
             report += ["=" * 70, f"LIST {list_id}: {spec['url']}", "=" * 70]
             try:
                 self.get(spec["url"])
                 self.pause(0.5)
+                started = time.time()
+                loaded = self.wait_for_list()
+                report.append(f"table {'loaded' if loaded else 'had NOT loaded'} after {time.time() - started:.0f} seconds"
+                              f"; table says: {self.js(DATATABLE_INFO_JS) or '(nothing)'}")
+                if not loader_saved:
+                    loader = self.js("return typeof makeLoader === 'function' ? makeLoader.toString() : ''") or ""
+                    if loader:
+                        (folder / "list_loader.js").write_text(loader, encoding="utf-8")
+                        loader_saved = True
                 html = self.driver.page_source
                 self.save_html(folder / f"{list_id}_list.html", html)
                 report += [f"final address: {self.driver.current_url}", parse.describe_page(html), ""]
-                rows = self.rows()
-                report.append(f"rows the scraper can see: {len(rows)}")
-                target = next((r for r in rows if r["has_control"]), None)
-                if target is None:
-                    report += ["no control found to open a record from a row", ""]
-                    continue
-                report.append(f"opening first row: {target['text'][:200]}")
-                meta = {"documents": []}
-                saved = self.cfg.get("download_documents", True)
-                self.cfg["download_documents"] = False
-                try:
-                    self.fetch_detail("_probe_" + list_id, spec["kind"], "first", target, {}, "probe", 1)
-                finally:
-                    self.cfg["download_documents"] = saved
-                detail_dir = self.raw / ("_probe_" + list_id) / "detail"
-                detail_html = detail_dir / "first.html"
-                detail_meta = detail_dir / "first.json"
-                if detail_meta.exists():
-                    meta = json.loads(detail_meta.read_text(encoding="utf-8"))
-                report.append(f"record opened as: {meta.get('opened_as')}  address: {meta.get('url')}")
-                if detail_html.exists():
-                    text = detail_html.read_text(encoding="utf-8")
-                    self.save_html(folder / f"{list_id}_detail.html", text)
-                    report += [parse.describe_page(text), ""]
+                self._probe_record(folder, list_id, spec, "", report)
+
+                statuses = self.portal.get("statuses", []) if spec["kind"] == "notice" else []
+                for status in statuses[1:2]:
+                    report += ["-" * 70, f"status filter: {status}"]
+                    started = time.time()
+                    result = self.apply_status(status)
+                    report.append(f"filter {result} after {time.time() - started:.0f} seconds"
+                                  f"; table says: {self.js(DATATABLE_INFO_JS) or '(nothing)'}")
+                    if result == "applied":
+                        self.save_html(folder / f"{list_id}_{safe_name(status.lower())}_list.html", self.driver.page_source)
+                        self._probe_record(folder, list_id, spec, status.lower(), report)
             except PortalUnreachable as exc:
                 report += [f"UNREACHABLE: {exc}", ""]
             except Exception as exc:
@@ -682,3 +798,30 @@ class Crawler:
         path = folder / "report.txt"
         path.write_text("\n".join(report), encoding="utf-8")
         return path
+
+    def _probe_record(self, folder: Path, list_id: str, spec: dict, suffix: str, report: list[str]) -> None:
+        """Open the first row of the list on screen and describe the record."""
+        rows = self.rows()
+        report.append(f"rows the scraper can see: {len(rows)}")
+        target = next((r for r in rows if r["has_control"]), None)
+        if target is None:
+            report += ["no control found to open a record from a row", ""]
+            return
+        report.append(f"opening first row: {target['text'][:200]}")
+        key = "first" + (f"_{suffix}" if suffix else "")
+        saved = self.cfg.get("download_documents", True)
+        self.cfg["download_documents"] = False
+        try:
+            self.fetch_detail("_probe_" + list_id, spec["kind"], key, target, {}, "probe", 1)
+        finally:
+            self.cfg["download_documents"] = saved
+        detail_dir = self.raw / ("_probe_" + list_id) / "detail"
+        detail_html = detail_dir / f"{key}.html"
+        detail_meta = detail_dir / f"{key}.json"
+        meta = json.loads(detail_meta.read_text(encoding="utf-8")) if detail_meta.exists() else {}
+        report.append(f"record opened as: {meta.get('opened_as')}  address: {meta.get('url')}")
+        if detail_html.exists():
+            text = detail_html.read_text(encoding="utf-8")
+            name = f"{list_id}_{suffix}_detail.html" if suffix else f"{list_id}_detail.html"
+            self.save_html(folder / name, text)
+            report += [parse.describe_page(text), ""]
