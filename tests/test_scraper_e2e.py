@@ -1,0 +1,92 @@
+"""Drive the real Selenium scraper against the stand-in portal in mock_portal.py."""
+
+import copy
+
+import pytest
+
+import mock_portal
+from redflags import pipeline
+from redflags.flags import engine
+from redflags.util import load_settings
+
+
+@pytest.fixture(scope="module")
+def scraped(tmp_path_factory):
+    from selenium.common.exceptions import WebDriverException
+
+    from redflags.scraper.crawl import Crawler
+
+    out = tmp_path_factory.mktemp("scrape")
+    server, base = mock_portal.start()
+    settings = mock_portal.settings_for(base, copy.deepcopy(load_settings()))
+    crawler = Crawler(settings, out, log=lambda *a: None)
+    try:
+        crawler.start()
+    except WebDriverException as exc:
+        pytest.skip(f"Chrome could not be started here: {str(exc).splitlines()[0]}")
+    try:
+        crawler.check_access()
+        for list_id in ("eproc", "manual", "awards"):
+            crawler.crawl_list(list_id)
+        stats = dict(crawler.stats)
+        crawler.crawl_list("eproc")            # second pass must skip everything already saved
+        resumed = dict(crawler.stats)
+    finally:
+        crawler.close()
+        server.shutdown()
+    notices, awards = pipeline.build_records(out, settings, log=lambda *a: None)
+    notices = pipeline.read_documents(out, notices, log=lambda *a: None)
+    return {"out": out, "settings": settings, "stats": stats, "resumed": resumed, "notices": notices, "awards": awards}
+
+
+def test_every_record_is_collected_across_pages_and_statuses(scraped):
+    assert scraped["stats"]["details"] == len(mock_portal.EPROC) + len(mock_portal.MANUAL) + len(mock_portal.AWARDS)
+    assert scraped["stats"]["errors"] == 0
+    assert {n["ref"] for n in scraped["notices"]} == {n["ref"] for n in mock_portal.EPROC + mock_portal.MANUAL}
+    assert {a["ref"] for a in scraped["awards"]} == {a["ref"] for a in mock_portal.AWARDS}
+
+
+def test_resume_skips_saved_records(scraped):
+    assert scraped["resumed"]["details"] == scraped["stats"]["details"]
+    assert scraped["resumed"]["skipped"] == len(mock_portal.EPROC)
+
+
+def test_notice_opened_in_a_popup_is_parsed(scraped):
+    n = next(n for n in scraped["notices"] if n["ref"] == "2026030955002")
+    assert n["status"] == "Closed" and n["notice_type"] == "manual"
+    assert n["procuring_entity"] == "Demo Urban Water Board (fictional)"
+    assert n["procurement_method"] == "ICB Single Stage Two Envelope"
+    assert n["start"] == "2026-03-09 10:00" and n["closing"] == "2026-04-27 14:00"
+    assert [d["status"] for d in n["documents"]] == ["ok", "ok"]
+    assert n["doc_facts"]["document_fee"]["amount"] == 150000.0
+    assert n["doc_facts"]["bid_validity"]["days"] == 120
+
+
+def test_documents_public_private_and_button_downloads(scraped):
+    by_ref = {n["ref"]: n for n in scraped["notices"]}
+    secure = by_ref["2026040255003"]["documents"]
+    assert secure[0]["status"] == "ok" and secure[1]["status"].startswith("not public")
+    button = by_ref["2026050455004"]["documents"]
+    assert [d["status"] for d in button] == ["ok", "ok"]      # second file came from a button with no address
+    assert by_ref["2026050455004"]["doc_facts"]["award_criteria"]["type"] == "rated"
+    assert by_ref["2026021455001"]["cpv_codes"][0]["code"] == "45221110"
+    assert by_ref["2026091455005"]["documents"] == []
+
+
+def test_award_fields_behind_the_detailed_view_tab(scraped):
+    a = next(a for a in scraped["awards"] if a["ref"] == "AW90002")
+    assert a["procurement_ref"] == "2026030955002"
+    assert a["supplier_name"] == "Example Engineering Co (fictional)"
+    assert a["value"] == 3900000.0 and a["currency"] == "USD" and a["value_lkr"] == 1170000000.0
+    assert a["bids_received"] == 1 and a["award_date"] == "2026-12-01 00:00"
+
+
+def test_flags_from_scraped_records(scraped):
+    data = engine.run(scraped["notices"], scraped["awards"], scraped["settings"])
+    by_id = {p["id"]: p for p in data["processes"]}
+    flags = lambda ref: {f["id"] for f in by_id[ref]["flags"] if f["status"] == "flagged"}  # noqa: E731
+    assert "R003" in flags("2026021455001")                    # NCB open for 9 days
+    assert {"R008", "R018", "R062"} <= flags("2026030955002")  # high fee, single bid, award after 218 days
+    assert "R021" in flags("2026050455004")                    # points-based evaluation
+    assert "R061" in flags("2026050455004")                    # award two days after closing
+    assert "R005" in flags("2026091455005")                    # no documents attached

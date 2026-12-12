@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Procurement red flags</title>
+<meta name="claude:search" content="A dashboard of red flags found in public procurement notices and awards from Sri Lanka's promise.lk portal. Filter the list by procuring entity, flag or method, open a procurement to see the evidence behind each flag, and copy ready-made questions to put to the procuring entity. A light, ledger-style page with summary figures, a bar chart of flags by type and a sortable table. Also called a procurement risk tracker or red-flag monitor.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: a ledger. Summary strip, then two short charts, then one long sortable table; evidence opens in a side sheet. */
+:root {
+  --paper: #f6f7f9;
+  --surface: #ffffff;
+  --ink: #16202e;
+  --ink-soft: #566173;
+  --rule: #d9dee6;
+  --accent: #1b64be;
+  --accent-soft: #e4eefb;
+  --bar: #257de0;
+  --critical: #c5303a;
+  --critical-soft: #fbe9ea;
+  --review: #8a5a00;
+  --review-soft: #fdf1d6;
+  --good: #1f7a34;
+  --good-soft: #e5f4e8;
+  --muted-soft: #eceff3;
+  --font-display: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --font-body: "Public Sans", "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #12161c; --surface: #1a2029; --ink: #e9edf3; --ink-soft: #a0abbb; --rule: #2e3744;
+    --accent: #7fb4f5; --accent-soft: #1d2f47; --bar: #338ced;
+    --critical: #f0787f; --critical-soft: #3a1d21; --review: #e8b84f; --review-soft: #352a12;
+    --good: #5fc878; --good-soft: #17301d; --muted-soft: #232b36;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #12161c; --surface: #1a2029; --ink: #e9edf3; --ink-soft: #a0abbb; --rule: #2e3744;
+  --accent: #7fb4f5; --accent-soft: #1d2f47; --bar: #338ced;
+  --critical: #f0787f; --critical-soft: #3a1d21; --review: #e8b84f; --review-soft: #352a12;
+  --good: #5fc878; --good-soft: #17301d; --muted-soft: #232b36;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--paper); color: var(--ink); font-family: var(--font-body); font-size: 15px; line-height: 1.45; }
+.wrap { max-width: 1280px; margin: 0 auto; padding: 24px 20px 64px; display: flex; flex-direction: column; gap: 22px; }
+h1 { font-family: var(--font-display); font-size: 30px; line-height: 1.15; margin: 0; text-wrap: balance; }
+h2 { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-soft); margin: 0 0 10px; font-weight: 600; }
+h3 { font-family: var(--font-display); font-size: 21px; line-height: 1.25; margin: 0; text-wrap: balance; }
+p { margin: 0; }
+a { color: var(--accent); }
+button, select, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.num { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--font-mono); font-size: 12.5px; }
+.soft { color: var(--ink-soft); }
+
+header.top { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: baseline; justify-content: space-between; }
+header.top .meta { color: var(--ink-soft); font-size: 13.5px; }
+.notices { display: flex; flex-direction: column; gap: 8px; }
+.notice { border: 1px solid var(--rule); border-left: 4px solid var(--review); background: var(--review-soft); padding: 10px 14px; border-radius: 4px; font-size: 14px; max-width: 110ch; }
+.notice.info { border-left-color: var(--accent); background: var(--accent-soft); }
+.notice b { font-weight: 600; }
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.tile { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 14px 16px; display: flex; flex-direction: column; gap: 2px; }
+.tile .label { font-size: 13px; color: var(--ink-soft); }
+.tile .value { font-size: 30px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.tile .sub { font-size: 12.5px; color: var(--ink-soft); }
+.tile.alert .value { color: var(--critical); }
+
+.charts { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; }
+@media (max-width: 860px) { .charts { grid-template-columns: minmax(0, 1fr); } }
+.panel { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 16px; min-width: 0; }
+.bars { display: flex; flex-direction: column; gap: 2px; }
+.bar-row { display: grid; grid-template-columns: minmax(120px, 46%) minmax(0, 1fr) 36px; gap: 10px; align-items: center; width: 100%; background: none; border: 0; padding: 5px 6px; border-radius: 4px; text-align: left; cursor: pointer; }
+.bar-row:hover, .bar-row[aria-pressed="true"] { background: var(--accent-soft); }
+.bar-row .name { font-size: 13.5px; overflow-wrap: anywhere; }
+.bar-row .name .mono { color: var(--ink-soft); margin-right: 6px; }
+.bar-row .track { height: 14px; display: flex; align-items: center; }
+.bar-row .fill { height: 14px; background: var(--bar); border-radius: 0 4px 4px 0; min-width: 2px; }
+.bar-row .count { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.panel .hint { font-size: 12.5px; color: var(--ink-soft); margin-top: 10px; }
+
+.filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.field { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; color: var(--ink-soft); min-width: 0; }
+.field select, .field input[type="search"] { background: var(--surface); border: 1px solid var(--rule); border-radius: 4px; padding: 7px 9px; font-size: 14px; color: var(--ink); max-width: 100%; }
+.field input[type="search"] { width: 240px; }
+.field select { max-width: 240px; }
+.check { display: flex; gap: 6px; align-items: center; font-size: 14px; padding: 7px 0; color: var(--ink); }
+.btn { background: var(--surface); border: 1px solid var(--rule); border-radius: 4px; padding: 7px 12px; cursor: pointer; font-size: 14px; }
+.btn:hover { border-color: var(--accent); color: var(--accent); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--surface); font-weight: 600; }
+.btn.primary:hover { color: var(--surface); filter: brightness(1.08); }
+.count-line { font-size: 13.5px; color: var(--ink-soft); }
+
+.table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+thead th { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-soft); font-weight: 600; white-space: nowrap; background: var(--surface); }
+thead th button { background: none; border: 0; padding: 0; font: inherit; color: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; }
+thead th button:hover { color: var(--accent); }
+tbody tr { cursor: pointer; }
+tbody tr:hover { background: var(--accent-soft); }
+tbody tr:last-child td { border-bottom: 0; }
+td.flags { white-space: nowrap; border-left: 4px solid transparent; }
+tr.has-flag td.flags { border-left-color: var(--critical); }
+tr.has-review td.flags { border-left-color: var(--review); }
+tr.has-flag.has-review td.flags { border-left-color: var(--critical); }
+td.title { min-width: 260px; max-width: 420px; }
+td.title .t { font-weight: 600; }
+td.right, th.right { text-align: right; }
+.pill { display: inline-block; border-radius: 999px; padding: 1px 9px; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.pill.flagged { background: var(--critical-soft); color: var(--critical); }
+.pill.review { background: var(--review-soft); color: var(--review); }
+.pill.clear { background: var(--good-soft); color: var(--good); }
+.pill.no_data, .pill.na, .pill.none { background: var(--muted-soft); color: var(--ink-soft); }
+.chip { display: inline-block; font-family: var(--font-mono); font-size: 11.5px; border: 1px solid var(--rule); border-radius: 3px; padding: 0 4px; margin: 2px 3px 0 0; color: var(--ink-soft); }
+.chip.review { border-style: dashed; }
+.tag { display: inline-block; font-size: 10.5px; font-weight: 700; letter-spacing: .06em; border: 1px solid var(--ink-soft); color: var(--ink-soft); border-radius: 3px; padding: 0 4px; margin-left: 6px; vertical-align: 1px; }
+.empty { padding: 28px; text-align: center; color: var(--ink-soft); }
+
+.sheet-back { position: fixed; inset: 0; background: rgba(10, 16, 24, .45); display: none; z-index: 10; }
+.sheet-back.open { display: block; }
+.sheet { position: fixed; top: 0; right: 0; height: 100%; width: min(680px, 100%); background: var(--surface); border-left: 1px solid var(--rule); z-index: 11; display: none; flex-direction: column; }
+.sheet.open { display: flex; }
+.sheet-head { padding: 16px 20px; border-bottom: 1px solid var(--rule); display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; }
+.sheet-body { padding: 18px 20px 40px; overflow-y: auto; display: flex; flex-direction: column; gap: 20px; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px 18px; }
+.fact .k { font-size: 12px; color: var(--ink-soft); }
+.fact .v { font-size: 14.5px; overflow-wrap: anywhere; }
+.flag-card { border: 1px solid var(--rule); border-left: 4px solid var(--critical); border-radius: 4px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.flag-card.review { border-left-color: var(--review); }
+.flag-card .head { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.flag-card .head .name { font-weight: 600; }
+.flag-card ul { margin: 0; padding-left: 18px; font-size: 13.5px; color: var(--ink-soft); display: flex; flex-direction: column; gap: 3px; }
+.flag-card li { overflow-wrap: anywhere; }
+.ask { background: var(--paper); border-radius: 4px; padding: 9px 11px; font-size: 14px; display: flex; gap: 10px; justify-content: space-between; align-items: flex-start; }
+.ask .q b { font-weight: 600; }
+details.others summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+.other-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.other { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px; font-size: 13.5px; }
+.other .what { color: var(--ink-soft); }
+.other .what b { color: var(--ink); font-weight: 600; }
+.docs { margin: 0; padding-left: 18px; font-size: 14px; }
+
+.cat td .gap { color: var(--ink-soft); font-size: 13px; }
+.cat td:first-child { white-space: nowrap; }
+.cat tbody tr { cursor: default; }
+.cat tbody tr:hover { background: none; }
+.thresholds { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 4px 24px; font-size: 13.5px; }
+.thresholds div { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px dotted var(--rule); padding: 3px 0; }
+footer { color: var(--ink-soft); font-size: 13px; max-width: 95ch; }
+@media (prefers-reduced-motion: no-preference) { .bar-row .fill { transition: width .25s ease; } }
+</style>
+</head>
+<body>
+<div class="wrap" id="app">
+  <header class="top">
+    <div>
+      <h1>Procurement red flags</h1>
+      <p class="meta" id="meta"></p>
+    </div>
+  </header>
+  <div class="notices" id="notices"></div>
+  <section class="tiles" id="tiles" aria-label="Summary"></section>
+  <section class="charts">
+    <div class="panel">
+      <h2>Flags raised, by type</h2>
+      <div class="bars" id="flag-bars"></div>
+      <p class="hint">Select a bar to list only the procurements with that flag.</p>
+    </div>
+    <div class="panel">
+      <h2>Entities with the most flagged procurements</h2>
+      <div class="bars" id="entity-bars"></div>
+      <p class="hint">Select an entity to list only its procurements.</p>
+    </div>
+  </section>
+  <section>
+    <h2>Procurements</h2>
+    <div class="filters">
+      <label class="field">Search<input type="search" id="f-search" placeholder="Title, reference or supplier"></label>
+      <label class="field">Procuring entity<select id="f-entity"></select></label>
+      <label class="field">Red flag<select id="f-flag"></select></label>
+      <label class="field">Method<select id="f-method"></select></label>
+      <label class="field" id="f-source-wrap">Records<select id="f-source"><option value="">Real and demo</option><option value="real">Real only</option><option value="demo">Demo only</option></select></label>
+      <label class="check"><input type="checkbox" id="f-flagged" checked> Flagged or needing review only</label>
+      <button class="btn" id="f-reset" type="button">Clear filters</button>
+    </div>
+    <p class="count-line" id="count-line" style="margin:10px 0 8px"></p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th><button type="button" data-sort="flags">Flags</button></th>
+          <th>Procurement</th>
+          <th>Procuring entity</th>
+          <th>Method</th>
+          <th><button type="button" data-sort="closing">Bid closing</button></th>
+          <th>Awarded to</th>
+          <th class="right"><button type="button" data-sort="value">Value (LKR)</button></th>
+          <th class="right">Bids</th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div class="empty" id="empty" hidden>No procurement matches these filters.</div>
+    </div>
+  </section>
+  <section>
+    <h2>What is checked</h2>
+    <div class="table-wrap">
+      <table class="cat">
+        <thead><tr><th>Flag</th><th>What it means</th><th>Data used</th><th>In this version</th><th class="right">Raised</th></tr></thead>
+        <tbody id="catalogue"></tbody>
+      </table>
+    </div>
+  </section>
+  <section>
+    <h2>Limits used</h2>
+    <div class="panel"><div class="thresholds" id="thresholds"></div></div>
+  </section>
+  <footer>
+    <p>A red flag is a reason to ask a question. It is not evidence of wrongdoing: each one can have an ordinary explanation, and the facts shown here should be checked against the notice and its documents before they are relied on. Flag numbers and names follow the Open Contracting Partnership's 2024 guide to red flags in public procurement.</p>
+  </footer>
+</div>
+
+<div class="sheet-back" id="sheet-back"></div>
+<aside class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+  <div class="sheet-head">
+    <div>
+      <h3 id="sheet-title"></h3>
+      <p class="soft mono" id="sheet-ref" style="margin-top:4px"></p>
+    </div>
+    <button class="btn" id="sheet-close" type="button" aria-label="Close">Close</button>
+  </div>
+  <div class="sheet-body" id="sheet-body"></div>
+</aside>
+
+<script>
+const DATA = /*__DATA__*/null;
+
+(function () {
+  const $ = id => document.getElementById(id);
+  const el = (tag, attrs, ...kids) => {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'class') node.className = v;
+      else if (k === 'text') node.textContent = v;
+      else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+      else node.setAttribute(k, v === true ? '' : v);
+    }
+    for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) node.append(kid);
+    return node;
+  };
+
+  if (!DATA) {
+    $('app').replaceChildren(el('div', {class: 'empty', text: 'No data has been built into this page yet. Run "python -m redflags demo" or "python -m redflags build".'}));
+    return;
+  }
+
+  const P = DATA.processes;
+  const CAT = Object.fromEntries(DATA.catalogue.map(c => [c.id, c]));
+  const STATUS = {flagged: 'Red flag', review: 'Needs a human read', clear: 'Clear', no_data: 'No data', na: 'Not applicable'};
+  const hasDemo = P.some(p => p.demo), hasReal = P.some(p => !p.demo);
+  const state = {search: '', entity: '', flag: '', method: '', source: '', flaggedOnly: true, sort: 'flags', dir: -1};
+
+  const fmtInt = n => (n === null || n === undefined) ? '–' : Number(n).toLocaleString('en-GB', {maximumFractionDigits: 0});
+  const fmtCompact = n => {
+    if (n === null || n === undefined) return '–';
+    if (n >= 1e9) return (n / 1e9).toFixed(n >= 1e10 ? 1 : 2) + ' bn';
+    if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e8 ? 0 : 1) + ' mn';
+    return fmtInt(n);
+  };
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const fmtDate = (s, withTime) => {
+    if (!s) return '–';
+    const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/.exec(s);
+    if (!m) return s;
+    const base = `${+m[3]} ${MONTHS[+m[2] - 1]} ${m[1]}`;
+    return withTime && m[4] && (m[4] !== '00' || m[5] !== '00') ? `${base}, ${m[4]}:${m[5]}` : base;
+  };
+  const flagged = p => p.flags.filter(f => f.status === 'flagged');
+  const reviews = p => p.flags.filter(f => f.status === 'review');
+
+  // ---- header and notices -------------------------------------------------
+  $('meta').textContent = `Public notices and awards on promise.lk · built ${fmtDate(DATA.generated_at, true)}`;
+  const notices = $('notices');
+  if (DATA.source_note) notices.append(el('div', {class: 'notice info'}, el('b', {text: hasDemo ? 'Preview data. ' : 'Source. '}), DATA.source_note.replace(/^Preview data\.\s*/, '')));
+  if (DATA.thresholds_provisional) notices.append(el('div', {class: 'notice'}, el('b', {text: 'Limits are provisional. '}),
+    'The minimum bidding periods, fee limit and other limits behind these flags are placeholders. They are listed at the foot of the page and must be set from the Procurement Guidelines 2024 before any finding is used.'));
+
+  // ---- filters ------------------------------------------------------------
+  const fill = (select, first, values) => {
+    select.replaceChildren(el('option', {value: '', text: first}), ...values.map(v => el('option', {value: v[0], text: v[1]})));
+  };
+  const uniq = arr => [...new Set(arr.filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  fill($('f-entity'), 'All entities', uniq(P.map(p => p.procuring_entity)).map(v => [v, v]));
+  fill($('f-method'), 'All methods', uniq(P.map(p => p.method || 'Not shown')).map(v => [v, v]));
+  fill($('f-flag'), 'Any flag', DATA.catalogue.filter(c => c.auto !== 'no').map(c => [c.id, `${c.id} ${c.name}`]));
+  if (!(hasDemo && hasReal)) $('f-source-wrap').hidden = true;
+
+  const scope = () => P.filter(p => !state.source || (state.source === 'demo') === !!p.demo);
+  const matches = p => {
+    if (state.entity && p.procuring_entity !== state.entity) return false;
+    if (state.method && (p.method || 'Not shown') !== state.method) return false;
+    if (state.flag && !p.flags.some(f => f.id === state.flag && (f.status === 'flagged' || f.status === 'review'))) return false;
+    if (state.flaggedOnly && !p.flag_count && !p.review_count) return false;
+    if (state.search) {
+      const hay = [p.title, p.id, p.procuring_entity, p.supplier, ...(p.awards || []).map(a => a.ref)].join(' ').toLowerCase();
+      if (!hay.includes(state.search.toLowerCase())) return false;
+    }
+    return true;
+  };
+  const sorters = {
+    flags: p => p.flag_count * 1000 + p.review_count,
+    closing: p => p.closing || p.award_date || '',
+    value: p => p.value_lkr || 0,
+  };
+
+  // ---- summary tiles ------------------------------------------------------
+  function drawTiles(list) {
+    const withFlag = list.filter(p => p.flag_count);
+    const withReview = list.filter(p => p.review_count);
+    const total = list.reduce((s, p) => s + p.flag_count, 0);
+    const value = withFlag.reduce((s, p) => s + (p.value_lkr || 0), 0);
+    const tile = (label, value, sub, alert) => el('div', {class: 'tile' + (alert ? ' alert' : '')},
+      el('div', {class: 'label', text: label}), el('div', {class: 'value', text: value}), el('div', {class: 'sub', text: sub}));
+    $('tiles').replaceChildren(
+      tile('Procurements checked', fmtInt(list.length), `${list.filter(p => p.awards.length).length} with a published award`),
+      tile('With at least one red flag', fmtInt(withFlag.length), list.length ? `${Math.round(100 * withFlag.length / list.length)}% of those checked, ${fmtInt(total)} flags in all` : '', true),
+      tile('Needing a human read', fmtInt(withReview.length), 'evidence gathered, judgement needed'),
+      tile('Awarded value under a flag', 'LKR ' + fmtCompact(value), 'awards on flagged procurements'));
+  }
+
+  // ---- bar lists ----------------------------------------------------------
+  function drawBars(target, items, selected, onPick) {
+    const max = Math.max(1, ...items.map(i => i.count));
+    target.replaceChildren(...items.map(i => el('button', {
+      class: 'bar-row', type: 'button', 'aria-pressed': String(selected === i.key),
+      title: `${i.label}: ${i.count} procurement${i.count === 1 ? '' : 's'}`, onclick: () => onPick(selected === i.key ? '' : i.key),
+    },
+      el('span', {class: 'name'}, i.code ? el('span', {class: 'mono', text: i.code}) : null, i.label),
+      el('span', {class: 'track'}, el('span', {class: 'fill', style: `width:${(100 * i.count / max).toFixed(1)}%`})),
+      el('span', {class: 'count', text: String(i.count)}))));
+    if (!items.length) target.append(el('p', {class: 'soft', text: 'Nothing flagged in the current selection.'}));
+  }
+  function drawCharts(list) {
+    const byFlag = {};
+    const byEntity = {};
+    for (const p of list) {
+      for (const f of flagged(p)) byFlag[f.id] = (byFlag[f.id] || 0) + 1;
+      if (p.flag_count) byEntity[p.procuring_entity] = (byEntity[p.procuring_entity] || 0) + 1;
+    }
+    drawBars($('flag-bars'),
+      Object.entries(byFlag).sort((a, b) => b[1] - a[1]).map(([id, count]) => ({key: id, code: id, label: CAT[id].name, count})),
+      state.flag, key => { state.flag = key; $('f-flag').value = key; draw(); });
+    drawBars($('entity-bars'),
+      Object.entries(byEntity).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, count]) => ({key: name, label: name, count})),
+      state.entity, key => { state.entity = key; $('f-entity').value = key; draw(); });
+  }
+
+  // ---- table --------------------------------------------------------------
+  function drawRows(list) {
+    const key = sorters[state.sort];
+    const rows = [...list].sort((a, b) => {
+      const x = key(a), y = key(b);
+      return (x < y ? -1 : x > y ? 1 : 0) * state.dir || (b.value_lkr || 0) - (a.value_lkr || 0);
+    });
+    $('rows').replaceChildren(...rows.map(p => {
+      const fl = flagged(p), rv = reviews(p);
+      const pills = [];
+      if (fl.length) pills.push(el('span', {class: 'pill flagged', text: `${fl.length} flag${fl.length === 1 ? '' : 's'}`}));
+      if (rv.length) pills.push(el('span', {class: 'pill review', text: `${rv.length} to read`}));
+      if (!pills.length) pills.push(el('span', {class: 'pill none', text: 'None'}));
+      const chips = [...fl.map(f => el('span', {class: 'chip', title: f.name, text: f.id})), ...rv.map(f => el('span', {class: 'chip review', title: f.name + ' (needs a human read)', text: f.id}))];
+      return el('tr', {class: (fl.length ? 'has-flag ' : '') + (rv.length ? 'has-review' : ''), tabindex: '0',
+        onclick: () => openSheet(p), onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openSheet(p); } }},
+        el('td', {class: 'flags'}, el('div', {style: 'display:flex;gap:4px;flex-wrap:wrap'}, pills), el('div', {}, chips)),
+        el('td', {class: 'title'}, el('div', {class: 't'}, p.title, p.demo ? el('span', {class: 'tag', text: 'DEMO'}) : null),
+          el('div', {class: 'mono soft', text: p.id + (p.notice_type ? ' · ' + ({eproc: 'e-procurement notice', manual: 'manual notice'}[p.notice_type] || p.notice_type) : '')})),
+        el('td', {text: p.procuring_entity}),
+        el('td', {text: p.method || 'Not shown'}),
+        el('td', {class: 'num', style: 'white-space:nowrap', text: fmtDate(p.closing)}),
+        el('td', {text: p.supplier || '–'}),
+        el('td', {class: 'right num', text: p.value_lkr ? fmtCompact(p.value_lkr) : '–', title: p.value_lkr ? 'LKR ' + fmtInt(p.value_lkr) : ''}),
+        el('td', {class: 'right num', text: p.bids_received === null || p.bids_received === undefined ? '–' : String(p.bids_received)}));
+    }));
+    $('empty').hidden = rows.length > 0;
+  }
+
+  // ---- catalogue and limits ----------------------------------------------
+  function drawCatalogue(list) {
+    const counts = {};
+    for (const p of list) for (const f of flagged(p)) counts[f.id] = (counts[f.id] || 0) + 1;
+    $('catalogue').replaceChildren(...DATA.catalogue.map(c => el('tr', {},
+      el('td', {}, el('span', {class: 'mono', text: c.id})),
+      el('td', {}, el('b', {text: c.name}), el('div', {class: 'gap', text: c.what})),
+      el('td', {text: c.source === 'portal' ? 'Portal fields' : 'Bidding documents'}),
+      el('td', {}, c.auto === 'yes' ? el('span', {class: 'pill clear', text: 'Worked out'}) : c.auto === 'review' ? el('span', {class: 'pill review', text: 'Evidence gathered'}) : el('span', {class: 'pill none', text: 'Not yet'}),
+        c.gap ? el('div', {class: 'gap', text: c.gap}) : null, c.note ? el('div', {class: 'gap', text: c.note}) : null),
+      el('td', {class: 'right num', text: c.auto === 'no' ? '–' : String(counts[c.id] || 0)}))));
+  }
+  const LIMIT_LABELS = {
+    default_min_bid_days: ['Minimum bidding period when the method is not recognised', 'days'],
+    decision_short_days: ['Award this soon after closing counts as extremely short', 'days'],
+    decision_long_days: ['Award this long after closing counts as extremely long', 'days'],
+    min_group_size: ['Awards needed before statistical limits replace the fixed ones', ''],
+    max_document_fee_lkr: ['Highest fee for bidding documents', 'LKR'],
+    max_document_fee_share_of_value: ['Highest fee as a share of contract value', '%'],
+    splitting_window_days: ['Similar purchases counted as split if started within', 'days'],
+    splitting_title_similarity: ['How alike two titles must be', '%'],
+    splitting_min_notices: ['Similar purchases needed', ''],
+    noncompetitive_share: ['Share of direct contracting that flags an entity', '%'],
+    noncompetitive_min_notices: ['Procurements needed before judging an entity', ''],
+    low_bidders_ratio: ['Bids below this share of the category average are low', '%'],
+    low_bidders_min_group: ['Procurements needed to set a category average', ''],
+    buyer_share: ['Share of an entity\'s awards that flags a supplier', '%'],
+    buyer_share_min_awards: ['Awards needed before judging an entity', ''],
+    competitive_threshold_lkr: ['Value above which competition is required', 'LKR'],
+    below_threshold_band: ['"Just below" the threshold means within', '%'],
+    direct_award_window_days: ['Direct awards counted together if within', 'days'],
+  };
+  function drawLimits() {
+    const rows = [];
+    for (const m of DATA.methods || []) if (m.class !== 'direct') rows.push([`Minimum bidding period, ${m.name.toLowerCase()}`, `${m.min_bid_days} days`]);
+    for (const [k, v] of Object.entries(DATA.thresholds || {})) {
+      const spec = LIMIT_LABELS[k];
+      if (!spec) continue;
+      const shown = spec[1] === '%' ? (v * 100).toLocaleString('en-GB', {maximumFractionDigits: 2}) + '%' : spec[1] === 'LKR' ? 'LKR ' + fmtInt(v) : spec[1] ? `${v} ${spec[1]}` : String(v);
+      rows.push([spec[0], shown]);
+    }
+    $('thresholds').replaceChildren(...rows.map(r => el('div', {}, el('span', {text: r[0]}), el('span', {class: 'num', style: 'font-weight:600;white-space:nowrap', text: r[1]}))));
+  }
+
+  // ---- detail sheet -------------------------------------------------------
+  let lastFocus = null;
+  function copyButton(getText, label) {
+    const btn = el('button', {class: 'btn', type: 'button', text: label || 'Copy'});
+    btn.addEventListener('click', () => {
+      const done = ok => { btn.textContent = ok ? 'Copied' : 'Select and copy by hand'; setTimeout(() => { btn.textContent = label || 'Copy'; }, 1800); };
+      try { navigator.clipboard.writeText(getText()).then(() => done(true), () => done(false)); } catch (e) { done(false); }
+    });
+    return btn;
+  }
+  function questionsText(p) {
+    const lines = [`Procurement: ${p.title}`, `Reference: ${p.id}`, `Procuring entity: ${p.procuring_entity}`, ''];
+    [...flagged(p), ...reviews(p)].forEach((f, i) => {
+      lines.push(`${i + 1}. ${f.name} (${f.id})`, `   What the public record shows: ${f.summary}`, `   Question: ${CAT[f.id].ask}`, '');
+    });
+    return lines.join('\n').trim();
+  }
+  function openSheet(p) {
+    lastFocus = document.activeElement;
+    $('sheet-title').textContent = p.title;
+    $('sheet-ref').textContent = p.id + (p.demo ? ' · DEMO record, not a real procurement' : '');
+    const fact = (k, v) => el('div', {class: 'fact'}, el('div', {class: 'k', text: k}), el('div', {class: 'v', text: v || '–'}));
+    const body = [];
+    const award = p.awards[0];
+    body.push(el('div', {class: 'facts'},
+      fact('Procuring entity', p.procuring_entity), fact('Method', p.method_text || p.method || 'Not shown'), fact('Category', p.category),
+      fact('Bidding start', fmtDate(p.start, true)), fact('Bid closing', fmtDate(p.closing, true)), fact('Bid opening', fmtDate(p.opening, true)),
+      fact('Awarded to', p.supplier), fact('Date of award', fmtDate(p.award_date)),
+      fact('Contract value', award && award.value ? `${award.currency || ''} ${fmtInt(award.value)}`.trim() + (award.currency && award.currency !== 'LKR' && award.value_lkr ? ` (LKR ${fmtInt(award.value_lkr)})` : '') : '–'),
+      fact('Bids received', p.bids_received === null || p.bids_received === undefined ? '–' : String(p.bids_received)),
+      fact('Award reference', p.awards.map(a => a.ref).filter(Boolean).join(', ')),
+      fact('Notice status', p.status)));
+    if (p.url) body.push(el('p', {}, el('a', {href: p.url, target: '_blank', rel: 'noopener', text: 'Open the source page on promise.lk'})));
+
+    const raised = [...flagged(p), ...reviews(p)];
+    if (raised.length) {
+      body.push(el('div', {style: 'display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap'},
+        el('h2', {style: 'margin:0', text: 'Flags and the evidence behind them'}), copyButton(() => questionsText(p), 'Copy all questions')));
+      for (const f of raised) {
+        body.push(el('div', {class: 'flag-card' + (f.status === 'review' ? ' review' : '')},
+          el('div', {class: 'head'}, el('span', {class: 'mono soft', text: f.id}), el('span', {class: 'name', text: f.name}), el('span', {class: 'pill ' + f.status, text: STATUS[f.status]})),
+          el('p', {text: f.summary}),
+          f.evidence && f.evidence.length ? el('ul', {}, f.evidence.map(e => el('li', {text: e}))) : null,
+          el('div', {class: 'ask'}, el('div', {class: 'q'}, el('b', {text: 'Question to ask: '}), CAT[f.id].ask), copyButton(() => CAT[f.id].ask)),
+          el('p', {class: 'soft', style: 'font-size:13px', text: 'Why it matters: ' + CAT[f.id].why})));
+      }
+    } else {
+      body.push(el('p', {class: 'soft', text: 'No red flag was raised for this procurement.'}));
+    }
+    const rest = p.flags.filter(f => f.status !== 'flagged' && f.status !== 'review');
+    body.push(el('details', {class: 'others'}, el('summary', {text: `Other checks (${rest.length})`}),
+      el('div', {class: 'other-list'}, rest.map(f => el('div', {class: 'other'},
+        el('div', {}, el('span', {class: 'pill ' + f.status, text: STATUS[f.status]})),
+        el('div', {class: 'what'}, el('b', {text: `${f.id} ${f.name}. `}), f.summary))))));
+    if (p.documents && p.documents.length) {
+      body.push(el('div', {}, el('h2', {text: 'Bidding documents'}), el('ul', {class: 'docs'}, p.documents.map(d => el('li', {},
+        d.url ? el('a', {href: d.url, target: '_blank', rel: 'noopener', text: d.name || d.url}) : (d.name || 'Document'),
+        d.status && d.status !== 'ok' ? el('span', {class: 'soft', text: ' · ' + d.status}) : null)))));
+    } else if (p.has_notice) {
+      body.push(el('div', {}, el('h2', {text: 'Bidding documents'}), el('p', {class: 'soft', text: p.documents_checked ? 'None attached to the notice.' : 'Not collected for this notice.'})));
+    }
+    $('sheet-body').replaceChildren(...body);
+    $('sheet-body').scrollTop = 0;
+    $('sheet').classList.add('open');
+    $('sheet-back').classList.add('open');
+    $('sheet-close').focus();
+  }
+  function closeSheet() {
+    $('sheet').classList.remove('open');
+    $('sheet-back').classList.remove('open');
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  }
+  $('sheet-close').addEventListener('click', closeSheet);
+  $('sheet-back').addEventListener('click', closeSheet);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('sheet').classList.contains('open')) closeSheet(); });
+
+  // ---- wiring -------------------------------------------------------------
+  function draw() {
+    const inScope = scope();
+    const list = inScope.filter(matches);
+    drawTiles(inScope);
+    drawCharts(inScope.filter(p => (!state.entity || p.procuring_entity === state.entity)));
+    drawRows(list);
+    drawCatalogue(inScope);
+    $('count-line').textContent = `Showing ${list.length} of ${inScope.length} procurements` + (state.flaggedOnly ? ', flagged or needing review' : '') + '. Select a row to see the evidence.';
+  }
+  const bind = (id, key, event) => $(id).addEventListener(event || 'change', e => { state[key] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; draw(); });
+  bind('f-search', 'search', 'input'); bind('f-entity', 'entity'); bind('f-flag', 'flag'); bind('f-method', 'method'); bind('f-source', 'source'); bind('f-flagged', 'flaggedOnly');
+  $('f-reset').addEventListener('click', () => {
+    Object.assign(state, {search: '', entity: '', flag: '', method: '', source: '', flaggedOnly: true});
+    $('f-search').value = ''; $('f-entity').value = ''; $('f-flag').value = ''; $('f-method').value = ''; $('f-source').value = ''; $('f-flagged').checked = true;
+    draw();
+  });
+  document.querySelectorAll('thead button[data-sort]').forEach(btn => btn.addEventListener('click', () => {
+    const key = btn.dataset.sort;
+    state.dir = state.sort === key ? -state.dir : -1;
+    state.sort = key;
+    draw();
+  }));
+  drawLimits();
+  draw();
+})();
+</script>
+</body>
+</html>

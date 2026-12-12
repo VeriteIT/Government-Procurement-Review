@@ -1,0 +1,116 @@
+# Settings for the promise.lk red-flag tracker.
+# Everything a researcher may want to change lives here, not in the code.
+
+portal:
+  base_url: "https://promise.lk"
+  lists:
+    eproc:
+      label: "e-Procurement notices"
+      url: "https://promise.lk//?p=vendor_cont&a=all_procurements&type=e"
+      kind: notice
+    manual:
+      label: "Manual procurement notices"
+      url: "https://promise.lk//?p=vendor_cont&a=all_procurements&type=m"
+      kind: notice
+    awards:
+      label: "Procurement awards"
+      url: "https://promise.lk/?p=public_cont&a=view_proc_awarded_public"
+      kind: award
+  # Status filter values to walk through on the notice lists (the portal only
+  # returns closed notices when the filter is set to Closed).
+  statuses: ["Active", "Closed"]
+  # Text on the control that opens one notice or award from a list row.
+  detail_link_texts: ["view details", "view", "details", "more"]
+  # Tabs or buttons inside a detail page that must be clicked to reveal fields.
+  expand_texts: ["detailed view"]
+  # Text of the control that moves a list to its next page.
+  next_page_texts: ["next", "›", "»", ">"]
+
+crawl:
+  delay_seconds: 2.5        # pause between page loads; keep this polite
+  page_timeout_seconds: 45
+  max_pages_per_list: 0     # 0 = no limit
+  max_details_per_list: 0   # 0 = no limit
+  download_documents: true
+  max_document_mb: 60
+  user_agent: ""            # empty = the browser's own user agent
+
+# ---------------------------------------------------------------------------
+# Procurement methods. Each portal method string is matched (case-insensitive
+# regular expression, first match wins) to a class and a minimum bidding period.
+#
+# PROVISIONAL: the day counts below are placeholders taken from common practice
+# under the 2006 guidelines. Confirm every number against the Procurement
+# Guidelines 2024 and the Procurement Manual before publishing any finding.
+# ---------------------------------------------------------------------------
+methods:
+  - name: "International Competitive Bidding"
+    pattern: "\\bICB\\b|international competitive"
+    class: open
+    min_bid_days: 42
+  - name: "National Competitive Bidding"
+    pattern: "\\bNCB\\b|national competitive"
+    class: open
+    min_bid_days: 21
+  - name: "Limited / restricted bidding"
+    pattern: "\\bLIB\\b|\\bLNB\\b|limited|restricted|selective"
+    class: limited
+    min_bid_days: 14
+  - name: "Shopping"
+    pattern: "shopping|\\bRFQ\\b|quotation"
+    class: limited
+    min_bid_days: 7
+  - name: "Direct contracting"
+    pattern: "direct|single source|sole source|repeat order|emergency"
+    class: direct
+    min_bid_days: 0
+
+thresholds:
+  provisional: true   # shown as a warning on the dashboard until set to false
+
+  # R003 / R014: used when a method is not matched above.
+  default_min_bid_days: 14
+
+  # R061 / R062: days between bid closing and award. With at least
+  # `min_group_size` awards for a method the engine uses statistical fences
+  # (Q1 - 1.5 IQR, Q3 + 1.5 IQR); otherwise these fixed limits apply.
+  decision_short_days: 7
+  decision_long_days: 180
+  min_group_size: 20
+
+  # R008: fee charged for the bidding documents.
+  max_document_fee_lkr: 50000
+  max_document_fee_share_of_value: 0.01   # 1% of the contract or estimate
+
+  # R011: notices from one buyer with similar titles inside this window.
+  splitting_window_days: 90
+  splitting_title_similarity: 0.6
+  splitting_min_notices: 2
+
+  # R013: share of a buyer's notices that use non-competitive methods.
+  noncompetitive_share: 0.30
+  noncompetitive_min_notices: 5
+
+  # R019: bids received versus the average for the category.
+  low_bidders_ratio: 0.5
+  low_bidders_min_group: 5
+
+  # R040: one supplier's share of a buyer's awards.
+  buyer_share: 0.40
+  buyer_share_min_awards: 5
+
+  # R049: more than one direct award to the same supplier from the same buyer,
+  # each just below the value above which competition is required.
+  competitive_threshold_lkr: 5000000
+  below_threshold_band: 0.10      # within 10% under the threshold
+  direct_award_window_days: 365
+
+  # Rough conversion used only when the portal gives no LKR value.
+  fx_to_lkr:
+    USD: 300
+    EUR: 330
+    GBP: 385
+
+# R046: optional list of debarred or blacklisted suppliers (one name per line,
+# optional second column for the registration number). Leave empty to skip.
+debarred_list: "config/debarred_suppliers.csv"
