@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# Everything the scraper collects stays out of git.
+data/
+
+# Built dashboard (rebuild with: python -m redflags demo)
+dashboard/dist/
