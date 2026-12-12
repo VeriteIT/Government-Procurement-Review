@@ -30,12 +30,14 @@ def _crawler(args, settings):
 def cmd_probe(args, settings) -> int:
     from .scraper.crawl import PortalUnreachable
 
+    print("Starting Chrome and checking that promise.lk answers")
     with _crawler(args, settings) as crawler:
         try:
             crawler.check_access()
         except PortalUnreachable as exc:
             print(exc)
             return 2
+        print("promise.lk answered. Looking at each list once.")
         report = crawler.probe()
     print(f"\nProbe finished. Report: {report}")
     print(f"Send the whole folder {report.parent} back so the scraper can be tuned to the real pages.")

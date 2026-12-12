@@ -309,8 +309,13 @@ class Crawler:
         """
         limit = float(self.cfg.get("list_load_timeout_seconds") or 600)
         started = time.time()
+        next_note = started + 60
 
         def loaded() -> bool:
+            nonlocal next_note
+            if time.time() >= next_note:
+                self.log(f"  still waiting for the list ({time.time() - started:.0f} of at most {limit:.0f} seconds)")
+                next_note += 60
             if self.js(LOADING_JS):
                 return False
             return bool(self.signature()) or bool(self.js(EMPTY_TABLE_JS))
@@ -762,15 +767,21 @@ class Crawler:
             report += [f"robots.txt: could not be fetched ({type(exc).__name__})", ""]
 
         loader_saved = False
-        for list_id, spec in self.portal["lists"].items():
+        lists = list(self.portal["lists"].items())
+        for number, (list_id, spec) in enumerate(lists, 1):
             report += ["=" * 70, f"LIST {list_id}: {spec['url']}", "=" * 70]
+            self.log(f"[{number}/{len(lists)}] {spec['label']}: opening the list")
             try:
                 self.get(spec["url"])
                 self.pause(0.5)
+                self.log("  waiting for the table to fill (this can take several minutes)")
                 started = time.time()
                 loaded = self.wait_for_list()
+                info = self.js(DATATABLE_INFO_JS) or "(nothing)"
                 report.append(f"table {'loaded' if loaded else 'had NOT loaded'} after {time.time() - started:.0f} seconds"
-                              f"; table says: {self.js(DATATABLE_INFO_JS) or '(nothing)'}")
+                              f"; table says: {info}")
+                self.log(f"  table {'loaded' if loaded else 'did NOT load'} after {time.time() - started:.0f} seconds"
+                         + (f": {info}" if info != "(nothing)" else ""))
                 if not loader_saved:
                     loader = self.js("return typeof makeLoader === 'function' ? makeLoader.toString() : ''") or ""
                     if loader:
@@ -784,17 +795,22 @@ class Crawler:
                 statuses = self.portal.get("statuses", []) if spec["kind"] == "notice" else []
                 for status in statuses[1:2]:
                     report += ["-" * 70, f"status filter: {status}"]
+                    self.log(f"  switching the list to {status} (often the slowest step)")
                     started = time.time()
                     result = self.apply_status(status)
-                    report.append(f"filter {result} after {time.time() - started:.0f} seconds"
-                                  f"; table says: {self.js(DATATABLE_INFO_JS) or '(nothing)'}")
+                    info = self.js(DATATABLE_INFO_JS) or "(nothing)"
+                    report.append(f"filter {result} after {time.time() - started:.0f} seconds; table says: {info}")
+                    self.log(f"  filter {result} after {time.time() - started:.0f} seconds" + (f": {info}" if info != "(nothing)" else ""))
                     if result == "applied":
                         self.save_html(folder / f"{list_id}_{safe_name(status.lower())}_list.html", self.driver.page_source)
                         self._probe_record(folder, list_id, spec, status.lower(), report)
             except PortalUnreachable as exc:
                 report += [f"UNREACHABLE: {exc}", ""]
+                self.log(f"  could not reach this list: {exc}")
             except Exception as exc:
                 report += [f"ERROR: {type(exc).__name__}: {exc}", ""]
+                self.log(f"  error on this list: {type(exc).__name__}: {str(exc).splitlines()[0][:160] if str(exc) else ''}")
+        self.log("Writing the report")
         path = folder / "report.txt"
         path.write_text("\n".join(report), encoding="utf-8")
         return path
@@ -808,6 +824,7 @@ class Crawler:
             report += ["no control found to open a record from a row", ""]
             return
         report.append(f"opening first row: {target['text'][:200]}")
+        self.log(f"  opening the first {suffix + ' ' if suffix else ''}record on the list")
         key = "first" + (f"_{suffix}" if suffix else "")
         saved = self.cfg.get("download_documents", True)
         self.cfg["download_documents"] = False
