@@ -30,16 +30,19 @@ NOTICE_FIELDS: dict[str, list[str]] = {
                          "organization", "organisation", "institution", "buyer"],
     "procurement_method": ["procurement method", "method", "method of procurement"],
     "procurement_type": ["procurement type", "category", "procurement category", "type"],
-    "start": ["bidding process start", "bid start", "bid start date", "start date", "published date",
+    # Quotations (most e-procurement notices) say "e-Quotation ..." where tenders say "Bid ...".
+    "start": ["bidding process start", "e quotation submission start", "e bid submission start",
+              "quotation submission start", "bid submission start", "submission start", "bid start", "bid start date", "start date", "published date",
               "publish date", "date published", "published on", "opening of bidding"],
-    "closing": ["bid closing", "bid closing date", "closing date", "closing", "closing date time",
+    "closing": ["bid closing", "e quotation closing", "e bid closing", "quotation closing", "bid closing date", "closing date", "closing", "closing date time",
                 "bid submission deadline", "deadline", "submission deadline"],
-    "opening": ["bid opening", "bid opening date", "opening date", "bid opening date time"],
+    "opening": ["bid opening", "e quotation opening", "e bid opening", "quotation opening", "bid opening date", "opening date", "bid opening date time"],
     "estimated_value": ["estimated value", "estimated cost", "total cost estimate", "tce", "estimate"],
     "currency": ["currency"],
     "status": ["status", "procurement status", "notice status"],
     "funding": ["source of funds", "funding source", "funded by", "funding agency", "funding"],
-    "bid_no": ["bid no", "bid number", "tender no", "tender number"],
+    "bid_no": ["bid no", "bid number", "tender no", "tender number", "e quotation no", "e bid no", "quotation no"],
+    "clarification_deadline": ["clarification deadline", "deadline for clarifications"],
     "location": ["location", "delivery location", "project location"],
 }
 
@@ -70,7 +73,7 @@ AWARD_FIELDS: dict[str, list[str]] = {
     "remarks": ["remarks", "remark", "comments"],
 }
 
-DATE_FIELDS = {"start", "closing", "opening", "award_date"}
+DATE_FIELDS = {"start", "closing", "opening", "award_date", "clarification_deadline"}
 AMOUNT_FIELDS = {"estimated_value", "value", "value_lkr"}
 
 DOC_EXT = re.compile(r"\.(pdf|docx?|xlsx?|zip|rar|7z|pptx?|rtf|odt|jpe?g|png|tiff?)(\?|#|$)", re.I)
@@ -127,7 +130,9 @@ def parse_tables(soup: BeautifulSoup) -> list[dict]:
             index = tr.get("data-rf-row")
             body.append({"cells": values, "links": links, "index": int(index) if index and index.isdigit() else None})
         if body:
-            out.append({"headers": headers, "rows": body, "main": table.get("data-rf-main") is not None})
+            heading = table.find_previous(["h1", "h2", "h3", "h4", "h5"])
+            out.append({"headers": headers, "rows": body, "main": table.get("data-rf-main") is not None,
+                        "heading": clean(heading.get_text(" ")) if heading else ""})
     return out
 
 
@@ -300,6 +305,29 @@ def find_documents(root: Tag, base_url: str = "") -> list[dict]:
             around = re.sub(r"\(?\bdownload\b\)?|\bview\b", "", around, flags=re.I).strip(" -:|")
             name = around or href.rsplit("/", 1)[-1]
         docs.append({"name": name[:200], "url": url})
+
+    # Documents made on request by a form with a "Download" submit button, as
+    # promise.lk does for the invitation of an e-quotation ("IFe-Q Document").
+    for form in root.find_all("form"):
+        submit = next(
+            (b for b in form.find_all(["input", "button"])
+             if (b.get("type") or ("submit" if b.name == "button" else "")).lower() == "submit"
+             and "download" in clean(b.get("value") or b.get_text(" ")).lower()),
+            None,
+        )
+        if submit is None or not form.get("action"):
+            continue
+        url = urljoin(base_url, form["action"])
+        if url in seen:
+            continue
+        seen.add(url)
+        data = {i["name"]: i.get("value", "") for i in form.find_all("input")
+                if i.get("name") and (i.get("type") or "text").lower() in ("hidden", "text")}
+        if submit.get("name"):
+            data[submit["name"]] = submit.get("value") or clean(submit.get_text(" "))
+        label = clean(" ".join(t for t in form.find_all(string=True) if t.parent.name not in ("button", "script", "style")))
+        label = re.sub(r"\bdownload\b", "", label, flags=re.I).strip(" -:|") or "Document"
+        docs.append({"name": label[:200], "url": url, "method": (form.get("method") or "get").lower(), "form": data})
     return docs
 
 
@@ -307,8 +335,9 @@ def find_cpv(soup: BeautifulSoup) -> list[dict]:
     """Rows of any table that looks like the 'CPV Codes' table."""
     out = []
     for table in parse_tables(soup):
+        # promise.lk puts "CPV Codes" in a box title above a table with no headings.
         heads = " ".join(table["headers"]).lower()
-        if "cpv" not in heads:
+        if "cpv" not in heads and "cpv" not in table["heading"].lower():
             continue
         for row in table["rows"]:
             code = next((c for c in row["cells"] if re.fullmatch(r"\d{8}(-\d)?", c.strip())), None)
@@ -411,8 +440,13 @@ def parse_notice(html: str, base_url: str = "", notice_type: str = "", list_row:
             record.setdefault(field, value)
         if list_row.get("_key"):
             record.setdefault("ref", list_row["_key"])
+        # The list's own "Status" (e.g. "E-Procurement Ready to Open") is the
+        # notice's stage; the record's status is the Active/Closed filter.
+        for column, field in (("Status", "portal_status"), ("Version", "portal_version")):
+            if list_row.get(column):
+                record[field] = clean(list_row[column])
         if list_row.get("_status"):
-            record.setdefault("status", list_row["_status"])
+            record["status"] = list_row["_status"]
     if not record.get("title"):
         record["title"] = _page_title(soup) or clean(record.get("description", ""))[:200]
     record = _finish(record, "notice")

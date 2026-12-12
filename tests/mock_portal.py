@@ -5,7 +5,9 @@ small site imitates the three public lists using the field labels recorded in
 the field review, and deliberately builds each list a different way, so the
 scraper is exercised on every page mechanic it claims to handle:
 
-  eproc    server pages, status filter in a form, "Next" link, record opens by link
+  eproc    server pages, status filter in a form, "Next" link, record opens by link,
+           its invitation made on request by a form with a "Download" button
+           (POST, answered with a printable web page; a login page without public=1)
   manual   one page driven by scripts that fills its table only after a
            delay (promise.lk fetches a whole list before drawing it), a status
            <select> hidden behind a select2-style widget with "Active" already
@@ -232,6 +234,22 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_POST(self):
+        url = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        length = int(self.headers.get("Content-Length") or 0)
+        form = {k: v[0] for k, v in parse_qs(self.rfile.read(length).decode()).items()}
+        if q.get("a") == "print_application":
+            n = next((x for x in EPROC if x["ref"] == q.get("id")), None)
+            if n is None:
+                return self.send(b"not found", "text/plain", 404)
+            if form.get("public") != "1":
+                return self.send(page("Login", "<form><input name='user'><input type='password' name='pw'></form>"))
+            return self.send(page("Invitation for e-Quotation",
+                                  f"<h2>Invitation for e-Quotation</h2><p>{esc(n['title'])}</p>"
+                                  f"<p>Quotations must be submitted on or before {n['closing']}.</p>"))
+        return self.send(b"not found", "text/plain", 404)
+
     def do_GET(self):
         url = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
@@ -261,7 +279,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(self.eproc_list(q))
         if p == "vendor_cont" and a == "view":
             n = next((x for x in EPROC if x["ref"] == q.get("id")), None)
-            return self.send(page("e-Procurement Notice", f"<h3>{esc(n['title'])}</h3>" + notice_fields({**n, 'docs': 'none'})))
+            form = (f"<h3>Bidding Documents</h3><form action='/?p=p_planning_cont&a=print_application&id={n['ref']}' method='post'>"
+                    "<input type='hidden' name='public' value='1'><p>Download IFe-Q Document</p> "
+                    "<input type='submit' name='download_form' value='Download'></form>")
+            return self.send(page("e-Procurement Notice", f"<h3>{esc(n['title'])}</h3>" + notice_fields({**n, 'docs': 'none'}) + form))
         if p == "vendor_cont" and a == "all_procurements" and kind == "m":
             script = (MANUAL_SCRIPT.replace("__DATA__", json.dumps(MANUAL)).replace("__SIZE__", str(PAGE_SIZE))
                       .replace("__LOAD_MS__", str(LIST_LOAD_MS)))

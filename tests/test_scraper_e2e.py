@@ -94,6 +94,14 @@ def test_award_with_two_lots_becomes_two_records(scraped):
     assert all(a["procurement_ref"] == "2026021455001" for a in lots)
     assert all(a["title"] == "Construction of two-lane bridge at river crossing" for a in lots)
 
+def test_document_made_by_a_download_form_is_saved(scraped):
+    """promise.lk makes an e-quotation's invitation when its form is sent (POST, public=1)."""
+    for n in mock_portal.EPROC:
+        docs = next(x for x in scraped["notices"] if x["ref"] == n["ref"])["documents"]
+        assert [(d["name"], d["status"]) for d in docs] == [("IFe-Q Document", "ok")], n["ref"]
+        assert docs[0]["file"].endswith(".html")
+        assert n["title"] in (scraped["out"] / docs[0]["file"]).read_text(encoding="utf-8")
+
 def test_flags_from_scraped_records(scraped):
     data = engine.run(scraped["notices"], scraped["awards"], scraped["settings"])
     by_id = {p["id"]: p for p in data["processes"]}

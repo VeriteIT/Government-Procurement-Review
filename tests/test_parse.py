@@ -129,3 +129,26 @@ def test_notice_funding_bid_number_and_location():
             "<tr><td>Bid No</td><td>DEMO/FO/199/2026</td></tr><tr><td>Funding</td><td>Foreign</td></tr></table>")
     n = parse.parse_notice(html, "https://promise.lk/n", "manual", {"Location": "Ragama"})
     assert (n["bid_no"], n["funding"], n["location"]) == ("DEMO/FO/199/2026", "Foreign", "Ragama")
+
+
+def test_quotation_labels_cpv_box_and_download_form():
+    """An e-quotation page as promise.lk drew it in the December 2026 probe (values fictional)."""
+    rows = [("Procurement Ref No.", "20261107100001"), ("Procurement Method", "Invitation for Quotations / Shopping"),
+            ("e-Quotation No", "LP-DEMO-1099-2026"), ("e-Quotation Submission Start", "2026-11-08 09:15:00"),
+            ("e-Quotation Closing", "2027-01-15 10:30:00"), ("e-Quotation  Opening", "2027-01-15 10:30:00")]
+    html = ("<table>" + "".join(f"<tr><td><strong>{k} </strong></td><td> {v} </td></tr>" for k, v in rows) + "</table>"
+            "<div class='box'><div class='box-header'><h3 class='box-title'> CPV Codes </h3></div>"
+            "<table class='table'><tbody><tr><td><strong>33500000-0 </strong></td><td> Surgical Items </td></tr></tbody></table></div>"
+            "<div class='box'><h3 class='box-title'>Bidding Documents</h3>"
+            "<form action='https://promise.lk//?p=p_planning_cont&amp;a=print_application&amp;id=abc' method='post'>"
+            "<input type='hidden' name='public' value='1'><div><p>Download IFe-Q Document</p>"
+            "<input type='submit' name='download_form' id='download_form' value='Download'></div></form></div>")
+    n = parse.parse_notice(html, "https://promise.lk/n", "eproc",
+                           {"Status": "E-Procurement Open to Bid", "Version": "v2", "_status": "Active"})
+    assert (n["start"], n["closing"], n["opening"]) == ("2026-11-08 09:15", "2027-01-15 10:30", "2027-01-15 10:30")
+    assert n["bid_no"] == "LP-DEMO-1099-2026"
+    assert n["cpv_codes"] == [{"code": "33500000-0", "description": "Surgical Items"}]
+    assert (n["status"], n["portal_status"], n["portal_version"]) == ("Active", "E-Procurement Open to Bid", "v2")
+    assert n["documents"] == [{"name": "IFe-Q Document", "method": "post",
+                               "url": "https://promise.lk//?p=p_planning_cont&a=print_application&id=abc",
+                               "form": {"public": "1", "download_form": "Download"}}]

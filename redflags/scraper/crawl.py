@@ -659,11 +659,22 @@ class Crawler:
             entry = {"name": doc["name"], "url": doc["url"], "status": "", "file": "", "bytes": 0, "sha256": "", "content_type": ""}
             try:
                 time.sleep(self.delay * 0.5)
-                with session.get(doc["url"], headers={"Referer": page_url}, stream=True, timeout=self.timeout) as resp:
+                # A form-made document is fetched by sending the form, as its button would.
+                if doc.get("method") == "post":
+                    request = session.post(doc["url"], data=doc.get("form") or {}, headers={"Referer": page_url},
+                                           stream=True, timeout=self.timeout)
+                else:
+                    query = doc.get("form") if doc.get("form") is not None and doc.get("method") == "get" else None
+                    request = session.get(doc["url"], params=query, headers={"Referer": page_url}, stream=True, timeout=self.timeout)
+                with request as resp:
                     entry["content_type"] = resp.headers.get("Content-Type", "")
                     if resp.status_code != 200:
                         entry["status"] = f"http {resp.status_code}"
-                    elif "text/html" in entry["content_type"].lower() and not re.search(r"\.html?($|\?)", doc["url"], re.I):
+                    elif "text/html" in entry["content_type"].lower() and not re.search(r"\.html?($|\?)", doc["url"], re.I) and (
+                        not doc.get("method") or self._looks_like_login(resp)
+                    ):
+                        # A link to a file that answers with a web page is a login wall. A
+                        # form-made document may itself be a web page (a printable notice).
                         entry["status"] = "not public (the link returned a web page, not a file)"
                     else:
                         name = self._filename(resp, doc, i)
@@ -729,6 +740,12 @@ class Crawler:
         return results
 
     @staticmethod
+    def _looks_like_login(resp) -> bool:
+        """Read a web-page answer (kept for saving) and say whether it asks for a login."""
+        body = resp.content[:2_000_000]       # requests keeps it, so it can still be saved afterwards
+        return bool(re.search(rb"type\s*=\s*[\"']?password|please\s+log\s*in|sign\s+in\s+to", body, re.I))
+
+    @staticmethod
     def _filename(resp, doc: dict, index: int) -> str:
         name = ""
         disposition = resp.headers.get("Content-Disposition", "")
@@ -738,7 +755,7 @@ class Crawler:
         if not name:
             name = unquote(Path(urlparse(doc["url"]).path).name)
         if not name or "." not in name:
-            ext = {"application/pdf": ".pdf", "application/msword": ".doc", "application/zip": ".zip"}.get(
+            ext = {"application/pdf": ".pdf", "application/msword": ".doc", "application/zip": ".zip", "text/html": ".html"}.get(
                 resp.headers.get("Content-Type", "").split(";")[0].strip().lower(), ""
             )
             if "wordprocessingml" in resp.headers.get("Content-Type", ""):
