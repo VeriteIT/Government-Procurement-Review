@@ -22,6 +22,7 @@ before relying on it.
 | Both | `python -m redflags run` | Collect, then build |
 | Every night | `python -m redflags daily` | Walks the notices that are open now, fetches new awards, builds with AI reading, publishes the dashboard |
 | Publish | `python -m redflags publish` | Puts the dashboard on GitHub Pages |
+| Report | `python -m redflags report` | Pushes logs, records and AI readings to the `run-reports` branch, for checking a run from elsewhere |
 | Preview | `python -m redflags demo` | Builds the dashboard from the bundled sample data, no portal needed |
 
 Only public pages are used. Nothing logs in, and a document link that answers
@@ -139,7 +140,13 @@ After that, `py -m redflags daily` does the nightly update in one go:
 2. walks the awards list from the newest until 30 awards in a row are ones
    already saved (`daily:` in the settings);
 3. builds, with the AI reading below;
-4. publishes the dashboard to GitHub Pages (skip with `--no-publish`).
+4. publishes the dashboard to GitHub Pages (skip with `--no-publish`);
+5. pushes a run report to the `run-reports` branch (below).
+
+`scripts\daily.bat` also runs `git pull` first, so code changes pushed to
+the branch this folder follows are picked up the next night without anyone
+touching the computer. **Anything pushed to that branch runs on this computer
+the next night.** Delete the `git pull` line to stop that.
 
 A notice saved while open that is missing from the latest complete walk of
 the open list is shown as Closed, with a note saying when it left the list.
@@ -160,6 +167,31 @@ the open list is shown as Closed, with a note saying when it left the list.
 
 Check `logs\` the next morning. The computer has to be on and on a Sri Lankan
 network at that time.
+
+### Checking a run from elsewhere
+
+After each nightly run the job replaces the `run-reports` branch with one
+commit holding:
+
+- the last 14 nightly logs;
+- `data/notices.json`, `data/awards.json` and `data/flags.json`;
+- the AI readings (`data/ai/`), including each reply as the model gave it;
+- the probe report, if there is one;
+- `summary.json`: how many procurements, how many flagged, by flag.
+
+Bidding documents and saved portal pages stay on the computer. Anything that
+looks like an API key is removed before the push. Because this repository is
+public, so is this branch; everything in it comes from public portal pages.
+
+To look at the latest report from any computer:
+
+```
+git fetch origin run-reports
+git show origin/run-reports:summary.json
+```
+
+`py -m redflags report` pushes a report by hand, for example after a `probe`
+or a manual `scrape`. Set `publish: push_reports: false` to stop the pushes.
 
 ### AI reading of the documents
 

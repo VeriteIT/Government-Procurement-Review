@@ -6,6 +6,7 @@
     python -m redflags run         scrape, then build
     python -m redflags daily       the nightly job: open notices, new awards, build, publish
     python -m redflags publish     put the dashboard on GitHub Pages
+    python -m redflags report      push logs, records and AI readings to GitHub for checking
     python -m redflags demo        build the dashboard from the bundled sample data
 """
 
@@ -118,8 +119,20 @@ def cmd_publish(args, settings) -> int:
     return 0
 
 
+def cmd_report(args, settings) -> int:
+    from .publish import PublishError, push_report
+
+    try:
+        branch = push_report(args.out, settings)
+    except PublishError as exc:
+        print(f"Could not push the run report: {exc}")
+        return 3
+    print(f"Run report pushed to the {branch} branch.")
+    return 0
+
+
 def cmd_daily(args, settings) -> int:
-    """The nightly job: notices that are open now, new awards, build, publish."""
+    """The nightly job: notices that are open now, new awards, build, publish, run report."""
     from datetime import datetime
 
     daily = settings.get("daily") or {}
@@ -129,14 +142,22 @@ def cmd_daily(args, settings) -> int:
     open_status = (settings["portal"].get("statuses") or ["Active"])[:1]
     plan = [(n, open_status, 0, 0, 0) for n in notice_lists]
     plan += [(n, None, int(daily.get("awards_max_pages", 50)), 0, int(daily.get("awards_stop_after_known", 30))) for n in award_lists]
-    code = _scrape(args, settings, plan)
-    if code:
-        return code
-    code = cmd_build(args, settings)
-    if code or args.no_publish:
-        return code
-    code = cmd_publish(args, settings)
-    print(f"Daily run finished {datetime.now():%Y-%m-%d %H:%M}")
+    code = 1
+    try:
+        code = _scrape(args, settings, plan)
+        if not code:
+            code = cmd_build(args, settings)
+        if not code and not args.no_publish:
+            code = cmd_publish(args, settings)
+    except Exception as exc:  # still send the report, so the failure can be seen from elsewhere
+        import traceback
+
+        traceback.print_exc()
+        print(f"Daily run failed: {type(exc).__name__}: {exc}")
+    print(f"Daily run finished {datetime.now():%Y-%m-%d %H:%M} (exit code {code})")
+    if not args.no_publish and (settings.get("publish") or {}).get("push_reports", True):
+        sys.stdout.flush()
+        cmd_report(args, settings)
     return code
 
 
@@ -213,6 +234,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("publish", help="put the dashboard on GitHub Pages")
     p.add_argument("--dashboard", default=dashboard)
 
+    p = sub.add_parser("report", help="push logs, records and AI readings to the run-reports branch on GitHub")
+    p.add_argument("--out", default=str(ROOT / "data"), help="folder for collected data (default: data)")
+
     p = sub.add_parser("demo", help="build the dashboard from the bundled sample data")
     p.add_argument("--out", default=str(ROOT / "data" / "demo"))
     p.add_argument("--dashboard", default=str(ROOT / "dashboard" / "dist" / "index.html"))
@@ -220,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     settings = load_settings(args.settings)
     handler = {"probe": cmd_probe, "scrape": cmd_scrape, "build": cmd_build, "demo": cmd_demo, "run": cmd_run,
-               "daily": cmd_daily, "publish": cmd_publish}[args.command]
+               "daily": cmd_daily, "publish": cmd_publish, "report": cmd_report}[args.command]
     return handler(args, settings)
 
 

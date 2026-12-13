@@ -73,6 +73,11 @@ daily:
 publish:
   branch: "gh-pages"
   remote: ""
+  # After each nightly run, push the logs, records, flags and AI readings (no
+  # documents, no saved pages) to this branch, so the run can be checked from
+  # elsewhere without copying files by hand. The repository is public.
+  push_reports: true
+  reports_branch: "run-reports"
 
 # ---------------------------------------------------------------------------
 # Procurement methods. Each portal method string is matched (case-insensitive
